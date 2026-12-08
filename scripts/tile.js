@@ -63,6 +63,8 @@ export function initTileForm(app, html, context, options) {
     roundingPrecision: 2,
   });
 
+  const tile = canvas.tiles.get(context.document.id);
+
   //Dynamic tile and wall linking
   const selectWallButton = html.querySelector(".select-wall");
   const clearWallButton = html.querySelector(".clear-wall");
@@ -139,6 +141,9 @@ export function initTileForm(app, html, context, options) {
       : FoundryTileConfig;
 
   function selectWall(event) {
+
+    console.log(event)
+
     Object.values(ui.windows)
       .filter((w) => w instanceof TileConfig)
       .forEach((j) => j.minimize());
