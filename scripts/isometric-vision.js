@@ -27,7 +27,7 @@ let maskLayers = [];
 let debugGraphics = null;
 let lastHoles = [];
 let lastVerdicts = [];
-let lastVisibleSignature = null;
+let lastHoleSignature = null;
 const warned = new Set();
 
 // Registers the refresh hooks. Isometric scenes only.
@@ -51,13 +51,18 @@ function refreshIsometricVision() {
   applyVisionEntries(collectVisionEntries());
 }
 
-// Sight-refresh path: rebuilds only when the visible tile set
-// changed, so token movement does not redraw masks every frame.
+// Sight-refresh path: rebuilds only when the visible tile set or
+// a hole polygon changed, so token movement does not redraw masks
+// every frame. Polygon positions are part of the signature
+// because a refresh can run before a tile mesh has its final
+// isometric transform; the next sight refresh then corrects the
+// hole instead of keeping the displaced one.
 // () -> void
 function refreshVisibilityGating() {
   if (!canvas.ready || !canvas.visibility) return;
   const entries = collectVisionEntries();
-  if (visibleSignature(entries) === lastVisibleSignature) {
+  const tileHoles = traceVisibleHoles(entries);
+  if (holeSignature(entries, tileHoles) === lastHoleSignature) {
     // Keep hole counts from the last full refresh; this path does
     // not retrace, so fresh verdicts would report zero holes.
     const previousById = new Map(lastVerdicts.map((verdict) => [verdict.id, verdict]));
@@ -72,7 +77,7 @@ function refreshVisibilityGating() {
     if (debugGraphics?.renderable) drawDebugOverlay();
     return;
   }
-  applyVisionEntries(entries);
+  applyVisionEntries(entries, tileHoles);
 }
 
 // Every vision tile with its visibility verdict for this client.
@@ -95,24 +100,44 @@ function collectVisionEntries() {
   });
 }
 
-// Identifies the visible tile set, to detect sight-refresh changes.
-// entries: { tile: Tile, visible: boolean }[] -> string
-function visibleSignature(entries) {
-  return entries.filter((entry) => entry.visible).map((entry) => entry.tile.document.id).join(",");
+// Identifies the visible tiles and their hole positions, to
+// detect sight-refresh changes.
+// entries: { tile: Tile, visible: boolean }[],
+// tileHoles: { polygons: Point[][] }[] -> string
+function holeSignature(entries, tileHoles) {
+  const visibleIds = entries
+    .filter((entry) => entry.visible)
+    .map((entry) => entry.tile.document.id)
+    .join(",");
+  const holePositions = tileHoles
+    .flatMap((tileHole) => tileHole.polygons)
+    .map((polygon) => polygon
+      .map((point) => Math.round(point.x) + ":" + Math.round(point.y))
+      .join(","))
+    .join(";");
+  return visibleIds + "|" + holePositions;
 }
 
-// Traces holes for the visible entries and redraws the mask chain.
-// entries: { tile: Tile, visible: boolean, verdict: object }[] -> void
-function applyVisionEntries(entries) {
-  const visibleEntries = entries.filter((entry) => entry.visible);
-  const tileHoles = visibleEntries.map((entry) => ({ entry, ...meshOutlineStagePolygons(entry.tile.mesh) }));
+// Traces holes for the visible entries.
+// entries: { tile: Tile, visible: boolean, verdict: object }[]
+//   -> { entry: object, polygons: Point[][], fallback: string|null }[]
+function traceVisibleHoles(entries) {
+  return entries
+    .filter((entry) => entry.visible)
+    .map((entry) => ({ entry, ...meshOutlineStagePolygons(entry.tile.mesh) }));
+}
+
+// Redraws the mask chain from traced holes.
+// entries: { tile: Tile, visible: boolean, verdict: object }[],
+// tileHoles: traced holes, traced here when not supplied -> void
+function applyVisionEntries(entries, tileHoles = traceVisibleHoles(entries)) {
   for (const { entry, polygons, fallback } of tileHoles) {
     entry.verdict.holes = polygons.length;
     if (fallback) entry.verdict.fallback = fallback;
   }
   lastHoles = tileHoles.flatMap((tileHole) => tileHole.polygons);
   lastVerdicts = entries.map((entry) => entry.verdict);
-  lastVisibleSignature = visibleSignature(entries);
+  lastHoleSignature = holeSignature(entries, tileHoles);
   if (ensureMaskChain(tileHoles.length)) {
     tileHoles.forEach((tileHole, index) => drawTileMask(maskLayers[index], tileHole.polygons));
   }
@@ -258,10 +283,16 @@ function isDepthSortedTile(tile) {
   return tile.document.getFlag(isometricModuleConfig.MODULE_ID, "isoTileAutoSortingEnabled") === true;
 }
 
-// True when the tile has an overlay (occlusion) mode: a roof.
+// True when the tile is a roof: elevated, with an overlay
+// (occlusion) mode. Occlusion alone is not enough, because a
+// depth-sorted wall can also have occlusion on so it fades for
+// a token behind it; treating that wall as a roof gave it a
+// fog hole everywhere, ignoring line of sight.
 // tile: Tile -> boolean
 function isOverlayTile(tile) {
-  return typeof tile.mesh.occlusionMode === "number" && tile.mesh.occlusionMode !== 0;
+  return typeof tile.mesh.occlusionMode === "number"
+    && tile.mesh.occlusionMode !== 0
+    && (tile.document.elevation ?? 0) > 0;
 }
 
 // Whether the tile gets a fog hole for this client right now.
@@ -371,8 +402,11 @@ function drawDebugOverlay() {
   // the tile that produced it.
   const holeColours = [0xff0000, 0x00ffff, 0xff00ff, 0xffff00, 0x00ff00, 0xff8800];
   lastHoles.forEach((hole, holeIndex) => {
-    debugGraphics.lineStyle(2, holeColours[holeIndex % holeColours.length], 1);
+    const holeColour = holeColours[holeIndex % holeColours.length];
+    debugGraphics.lineStyle(2, holeColour, 1);
+    debugGraphics.beginFill(holeColour, 0.18);
     debugGraphics.drawPolygon(hole);
+    debugGraphics.endFill();
   });
   debugGraphics.lineStyle(0);
   for (const verdict of lastVerdicts) {

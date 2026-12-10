@@ -834,7 +834,8 @@ export function traceTextureOutline(texture) {
   const cachedOutline = outlineCache.get(texture);
   if (cachedOutline
     && cachedOutline.baseWidth === baseTexture.width
-    && cachedOutline.baseHeight === baseTexture.height) {
+    && cachedOutline.baseHeight === baseTexture.height
+    && cachedOutline.rotate === texture.rotate) {
     return { loops: cachedOutline.loops, width: cachedOutline.width, height: cachedOutline.height, reason: null };
   }
   const alphaGrid = readTextureAlpha(texture);
@@ -862,6 +863,7 @@ export function traceTextureOutline(texture) {
     height: frameSize.height,
     baseWidth: baseTexture.width,
     baseHeight: baseTexture.height,
+    rotate: texture.rotate,
   });
   return { loops, width: frameSize.width, height: frameSize.height, reason: null };
 }
@@ -1123,3 +1125,4 @@ export function pointInPolygon(point, polygon) {
   }
   return inside;
 }
+
