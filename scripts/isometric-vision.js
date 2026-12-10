@@ -1,44 +1,25 @@
-import { isometricModuleConfig, DEFAULT_TILE_FACING } from "./consts.js";
-import { getWallDimensions, getSpriteAnchorPoint } from "./utils.js";
+// isometric-vision.js — cuts a hole in the fog for vision tiles,
+// shaped by the tile's texture alpha. Overlay (roof) tiles always
+// get a hole. Depth-sorted tiles get one only while a controlled
+// token can see their test points (footprint centre and offset
+// points along the wall for walls, anchor point for blocks),
+// checked on every sight refresh.
+// Install: save as scripts/isometric-vision.js, import
+// registerIsometricVision in main.js, call it in init next to
+// registerDynamicTileConfig(). Test as a player, not GM.
+// Debug: window.__isometricVisionDebug(1) shows the hole outlines,
+// (0) hides them, (2) logs which tiles got holes and why.
 
-// Alpha above this counts as solid art when tracing an outline.
-const ALPHA_THRESHOLD = 32;
-// Longest side, in pixels, when sampling a texture to trace it.
-const SAMPLE_CAP = 256;
-// Outline simplification tolerance, in sample pixels.
-const SIMPLIFY_TOLERANCE = 1.0;
-// Simplification tolerance cap, so the point cap cannot run away.
-const MAX_SIMPLIFY_TOLERANCE = 12;
-// Most points kept per traced outline.
-const MAX_OUTLINE_POINTS = 96;
-// Most separate outlines traced per texture.
-const MAX_OUTLINE_LOOPS = 4;
-// testVisibility tolerance, same value canTokenSeeWall uses.
-const VISIBILITY_TOLERANCE = 2;
-// Wall test points along the wall, as fractions of its length:
-// centre, then 15% either side. Wide enough for a wall seen at
-// a shallow angle down a corridor, narrow enough that a point
-// does not peek around an intersecting wall at a corner.
-const WALL_TEST_FRACTIONS = [0.5, 0.35, 0.65];
-// How far each wall test point sits off the centre line, on both
-// sides along the facing normal. The wall's own Foundry segment
-// can sit on the centre line and block points exactly on it;
-// offset points clear it whichever side the segment falls on.
-const WALL_TEST_SIDE_OFFSET = 10;
-// Pixels shaved off every fog hole edge, so no thin sliver of
-// revealed fog shows past the art. Stage units, roughly document
-// pixels. Zero disables the shrink.
-const HOLE_SHRINK_PIXELS = 2;
-
-// Neighbour offsets, clockwise from east, for the outline walk.
-const TRACE_DIRECTIONS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
-
-// PIXI GroupD8 axes: how a rotated texture's pixels map to the
-// orientation the mesh displays (a flipped wall has rotate 12).
-const GROUP_D8_UX = [1, 1, 0, -1, -1, -1, 0, 1, 1, 1, 0, -1, -1, -1, 0, 1];
-const GROUP_D8_UY = [0, 1, 1, 1, 0, -1, -1, -1, 0, 1, 1, 1, 0, -1, -1, -1];
-const GROUP_D8_VX = [0, -1, -1, -1, 0, 1, 1, 1, 0, 1, 1, 1, 0, -1, -1, -1];
-const GROUP_D8_VY = [1, 1, 0, -1, -1, -1, 0, 1, -1, -1, 0, 1, 1, 1, 0, -1];
+import {
+  isometricModuleConfig,
+  DEFAULT_TILE_FACING,
+  ISOMETRIC_VISION_CONFIG
+} from "./consts.js";
+import {
+  getWallDimensions,
+  getSpriteAnchorPoint,
+  meshOutlineStagePolygons
+} from "./utils.js";
 
 // Module state: the mask layers (one per vision tile) and the
 // last holes (for debug). A layer is { wrapper, mask }.
@@ -47,7 +28,6 @@ let debugGraphics = null;
 let lastHoles = [];
 let lastVerdicts = [];
 let lastVisibleSignature = null;
-const outlineCache = new WeakMap();
 const warned = new Set();
 
 // Registers the refresh hooks. Isometric scenes only.
@@ -125,7 +105,7 @@ function visibleSignature(entries) {
 // entries: { tile: Tile, visible: boolean, verdict: object }[] -> void
 function applyVisionEntries(entries) {
   const visibleEntries = entries.filter((entry) => entry.visible);
-  const tileHoles = visibleEntries.map((entry) => ({ entry, ...tileToStageHoles(entry.tile) }));
+  const tileHoles = visibleEntries.map((entry) => ({ entry, ...meshOutlineStagePolygons(entry.tile.mesh) }));
   for (const { entry, polygons, fallback } of tileHoles) {
     entry.verdict.holes = polygons.length;
     if (fallback) entry.verdict.fallback = fallback;
@@ -236,9 +216,10 @@ function ensureMaskOnStage(layer) {
 }
 
 // Draws one tile's mask: scene rectangle minus the tile's outlines,
-// shrunk by shrinkPixels so the hole edge sits inside the art.
-// layer: { mask: PIXI.Graphics }, polygons: Point[][], shrinkPixels: number -> void
-export function drawTileMask(layer, polygons, shrinkPixels = HOLE_SHRINK_PIXELS) {
+// with innerOutlinePadding of mask kept inside the hole edge.
+// layer: { mask: PIXI.Graphics }, polygons: Point[][],
+// innerOutlinePadding: number -> void
+export function drawTileMask(layer, polygons, innerOutlinePadding = ISOMETRIC_VISION_CONFIG.innerOutlinePadding) {
   const mask = layer.mask;
   mask.clear();
   mask.beginFill(0xffffff);
@@ -249,10 +230,10 @@ export function drawTileMask(layer, polygons, shrinkPixels = HOLE_SHRINK_PIXELS)
     mask.endHole();
   }
   mask.endFill();
-  if (shrinkPixels > 0) {
-    // A stroke is centred on the path, so twice the shrink width
-    // puts exactly shrinkPixels of mask back inside the hole.
-    mask.lineStyle(shrinkPixels * 2, 0xffffff, 1);
+  if (innerOutlinePadding > 0) {
+    // A stroke is centred on the path, so twice the padding width
+    // puts exactly innerOutlinePadding of mask back inside the hole.
+    mask.lineStyle(innerOutlinePadding * 2, 0xffffff, 1);
     for (const polygon of polygons) mask.drawPolygon(polygon);
     mask.lineStyle(0);
   }
@@ -300,7 +281,7 @@ function tileVisibility(tile) {
     return { visible: true, reason: "testVisibility unavailable, shown", testPoints };
   }
   for (const point of testPoints) {
-    point.visible = canvas.visibility.testVisibility(point, { tolerance: VISIBILITY_TOLERANCE }) === true;
+    point.visible = canvas.visibility.testVisibility(point, { tolerance: ISOMETRIC_VISION_CONFIG.visibilityTolerance }) === true;
   }
   const visible = testPoints.some((point) => point.visible);
   return { visible, reason: visible ? "test point visible" : "test point not visible", testPoints };
@@ -327,15 +308,15 @@ function tileTestPoints(tile) {
     if (wallDimensions) {
       const { startPoint, endPoint, normal } = wallDimensions;
       const points = [];
-      for (const fraction of WALL_TEST_FRACTIONS) {
+      for (const fraction of ISOMETRIC_VISION_CONFIG.wallTestFractions) {
         const centrePoint = {
           x: startPoint.x + (endPoint.x - startPoint.x) * fraction,
           y: startPoint.y + (endPoint.y - startPoint.y) * fraction,
         };
         for (const side of [1, -1]) {
           points.push({
-            x: centrePoint.x + normal.x * WALL_TEST_SIDE_OFFSET * side,
-            y: centrePoint.y + normal.y * WALL_TEST_SIDE_OFFSET * side,
+            x: centrePoint.x + normal.x * ISOMETRIC_VISION_CONFIG.wallTestSideOffset * side,
+            y: centrePoint.y + normal.y * ISOMETRIC_VISION_CONFIG.wallTestSideOffset * side,
           });
         }
       }
@@ -365,247 +346,6 @@ function isTileFlipped(tile) {
 // The tile's fog holes, in stage-local coordinates. Falls back to
 // the bounds rectangle when the texture cannot be traced.
 // tile: Tile -> { polygons: Point[][], fallback: string|null }
-function tileToStageHoles(tile) {
-  const outline = traceTextureOutline(tile.mesh.texture);
-  if (!outline.loops) return { polygons: [boundsToStagePolygon(tile.mesh)], fallback: outline.reason };
-  const anchor = tile.mesh.anchor ?? { x: 0.5, y: 0.5 };
-  const polygons = outline.loops.map((loop) => loop.map((point) => {
-    const local = new PIXI.Point(point.x - anchor.x * outline.width, point.y - anchor.y * outline.height);
-    return canvas.stage.toLocal(tile.mesh.toGlobal(local));
-  }));
-  return { polygons, fallback: null };
-}
-
-// The mesh's world bounds as one stage-local polygon (the fallback hole).
-// mesh: PIXI.Sprite -> Point[]
-function boundsToStagePolygon(mesh) {
-  const bounds = mesh.getBounds();
-  const corners = [
-    new PIXI.Point(bounds.x, bounds.y),
-    new PIXI.Point(bounds.x + bounds.width, bounds.y),
-    new PIXI.Point(bounds.x + bounds.width, bounds.y + bounds.height),
-    new PIXI.Point(bounds.x, bounds.y + bounds.height),
-  ];
-  return corners.map((corner) => canvas.stage.toLocal(corner));
-}
-
-// Traces a texture's solid outline, in displayed-frame pixels.
-// texture: PIXI.Texture -> { loops: Point[][]|null, width: number, height: number, reason: string|null }
-export function traceTextureOutline(texture) {
-  const fail = (reason) => ({ loops: null, width: 0, height: 0, reason });
-  if (!texture?.baseTexture) return fail("no baseTexture");
-  if (texture.trim) return fail("trimmed texture");
-  const baseTexture = texture.baseTexture;
-  const cached = outlineCache.get(texture);
-  if (cached && cached.baseWidth === baseTexture.width && cached.baseHeight === baseTexture.height) {
-    return { loops: cached.loops, width: cached.width, height: cached.height, reason: null };
-  }
-  const read = readTextureAlpha(texture);
-  if (!read.alpha) return fail(read.reason);
-  const oriented = orientAlphaGrid(read.alpha, read.width, read.height, texture.rotate);
-  if (!oriented) return fail("unsupported texture rotation " + texture.rotate);
-  const traced = traceAlphaOutline(oriented.alpha, oriented.width, oriented.height);
-  if (traced.length === 0) return fail("no opaque pixels");
-  const swaps = texture.rotate ? GROUP_D8_UX[texture.rotate] === 0 : false;
-  const width = swaps ? texture.frame.height : texture.frame.width;
-  const height = swaps ? texture.frame.width : texture.frame.height;
-  const scaleX = width / oriented.width;
-  const scaleY = height / oriented.height;
-  const loops = traced.map((loop) => simplifyLoop(loop).map((point) => new PIXI.Point(point.x * scaleX, point.y * scaleY)));
-  outlineCache.set(texture, { loops, width, height, baseWidth: baseTexture.width, baseHeight: baseTexture.height });
-  return { loops, width, height, reason: null };
-}
-
-// Reads a texture's alpha channel into a sampled grid.
-// texture: PIXI.Texture -> { alpha: Uint8Array|null, width: number, height: number, reason: string|null }
-function readTextureAlpha(texture) {
-  const fail = (reason) => ({ alpha: null, width: 0, height: 0, reason });
-  try {
-    const source = texture.baseTexture.resource?.source;
-    if (!source || source.complete === false) return fail("image not loaded");
-    const frame = texture.frame;
-    const scale = Math.min(1, SAMPLE_CAP / Math.max(frame.width, frame.height));
-    const width = Math.max(1, Math.round(frame.width * scale));
-    const height = Math.max(1, Math.round(frame.height * scale));
-    const sampleCanvas = document.createElement("canvas");
-    sampleCanvas.width = width;
-    sampleCanvas.height = height;
-    const context = sampleCanvas.getContext("2d");
-    if (!context) return fail("no 2d canvas");
-    context.drawImage(source, frame.x, frame.y, frame.width, frame.height, 0, 0, width, height);
-    const pixels = context.getImageData(0, 0, width, height).data;
-    const alpha = new Uint8Array(width * height);
-    for (let i = 0; i < alpha.length; i++) alpha[i] = pixels[i * 4 + 3];
-    return { alpha, width, height, reason: null };
-  } catch (e) {
-    return fail("pixel read failed");
-  }
-}
-
-// Re-orients a sampled alpha grid into displayed orientation.
-// alpha: Uint8Array, width/height/rotate: number -> { alpha, width, height }|null
-export function orientAlphaGrid(alpha, width, height, rotate) {
-  if (!rotate) return { alpha, width, height };
-  if (!Number.isInteger(rotate) || rotate < 0 || rotate > 15 || rotate % 2 !== 0) return null;
-  const uX = GROUP_D8_UX[rotate], uY = GROUP_D8_UY[rotate];
-  const vX = GROUP_D8_VX[rotate], vY = GROUP_D8_VY[rotate];
-  const swaps = uX === 0;
-  const outWidth = swaps ? height : width;
-  const outHeight = swaps ? width : height;
-  const offsetX = (uX < 0 ? outWidth - 1 : 0) + (vX < 0 ? outHeight - 1 : 0);
-  const offsetY = (uY < 0 ? outWidth - 1 : 0) + (vY < 0 ? outHeight - 1 : 0);
-  const out = new Uint8Array(outWidth * outHeight);
-  for (let v = 0; v < outHeight; v++) {
-    for (let u = 0; u < outWidth; u++) {
-      const x = u * uX + v * vX + offsetX;
-      const y = u * uY + v * vY + offsetY;
-      out[v * outWidth + u] = alpha[y * width + x];
-    }
-  }
-  return { alpha: out, width: outWidth, height: outHeight };
-}
-
-// Traces the outer outline of each solid region in an alpha grid.
-// alpha: Uint8Array, width/height: number -> Point[][]
-export function traceAlphaOutline(alpha, width, height) {
-  const grid = new Uint8Array(width * height);
-  for (let i = 0; i < alpha.length; i++) grid[i] = alpha[i] > ALPHA_THRESHOLD ? 1 : 0;
-  const done = new Uint8Array(width * height);
-  const loops = [];
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      if (!grid[y * width + x] || done[y * width + x]) continue;
-      if (!isBoundaryPixel(grid, width, height, x, y)) continue;
-      const loop = traceOneBoundaryLoop(grid, width, height, x, y);
-      markComponentDone(grid, width, height, x, y, done);
-      if (loop.length >= 3) loops.push(loop);
-      if (loops.length >= MAX_OUTLINE_LOOPS) return loops;
-    }
-  }
-  return loops;
-}
-
-// True when a solid pixel touches background or the image edge.
-// grid: Uint8Array, width/height/x/y: number -> boolean
-function isBoundaryPixel(grid, width, height, x, y) {
-  for (const [dx, dy] of TRACE_DIRECTIONS) {
-    const nx = x + dx;
-    const ny = y + dy;
-    if (nx < 0 || ny < 0 || nx >= width || ny >= height || !grid[ny * width + nx]) return true;
-  }
-  return false;
-}
-
-// Walks one solid region's boundary, clockwise (Moore neighbours).
-// grid: Uint8Array, width/height/startX/startY: number -> Point[]
-function traceOneBoundaryLoop(grid, width, height, startX, startY) {
-  const loop = [{ x: startX, y: startY }];
-  let x = startX;
-  let y = startY;
-  let backDirection = 4; // entered the start pixel from the west
-  let firstNext = null;
-  const maxSteps = width * height * 4 + 100; // safety cap, the walk closes long before this
-  for (let step = 0; step < maxSteps; step++) {
-    const found = nextBoundaryPixel(grid, width, height, x, y, backDirection);
-    if (!found) break;
-    if (x === startX && y === startY && firstNext && found.x === firstNext.x && found.y === firstNext.y) break;
-    if (x === startX && y === startY && !firstNext) firstNext = found;
-    loop.push(found);
-    backDirection = (found.direction + 4) % 8;
-    x = found.x;
-    y = found.y;
-  }
-  if (loop.length > 1 && loop[loop.length - 1].x === startX && loop[loop.length - 1].y === startY) loop.pop();
-  return loop;
-}
-
-// The next solid neighbour, scanning clockwise from the backtrack.
-// grid: Uint8Array, width/height/x/y/backDirection: number -> { x, y, direction }|null
-function nextBoundaryPixel(grid, width, height, x, y, backDirection) {
-  for (let i = 1; i <= 8; i++) {
-    const direction = (backDirection + i) % 8;
-    const nx = x + TRACE_DIRECTIONS[direction][0];
-    const ny = y + TRACE_DIRECTIONS[direction][1];
-    if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
-    if (!grid[ny * width + nx]) continue;
-    return { x: nx, y: ny, direction };
-  }
-  return null;
-}
-
-// Marks a whole solid region as done (flood fill), so it traces once.
-// grid/done: Uint8Array, width/height/startX/startY: number -> void
-function markComponentDone(grid, width, height, startX, startY, done) {
-  const stack = [[startX, startY]];
-  done[startY * width + startX] = 1;
-  while (stack.length) {
-    const [x, y] = stack.pop();
-    for (const [dx, dy] of TRACE_DIRECTIONS) {
-      const nx = x + dx;
-      const ny = y + dy;
-      if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
-      const index = ny * width + nx;
-      if (!grid[index] || done[index]) continue;
-      done[index] = 1;
-      stack.push([nx, ny]);
-    }
-  }
-}
-
-// Simplifies a closed outline loop, capping its point count.
-// loop: Point[] -> Point[]
-export function simplifyLoop(loop) {
-  if (loop.length <= 2) return loop.slice();
-  const closed = loop.concat([loop[0]]);
-  let tolerance = SIMPLIFY_TOLERANCE;
-  let simplified = fitCurve(closed, tolerance);
-  while (simplified.length > MAX_OUTLINE_POINTS && tolerance < MAX_SIMPLIFY_TOLERANCE) {
-    tolerance *= 2;
-    simplified = fitCurve(closed, tolerance);
-  }
-  simplified.pop();
-  return simplified;
-}
-
-// Douglas-Peucker: keeps the points that hold the line's shape.
-// points: Point[], tolerance: number -> Point[]
-
-// based on the Ramer–Douglas–Peucker algorithm : https://en.wikipedia.org/wiki/Ramer%E2%80%93Douglas%E2%80%93Peucker_algorithm
-// serve to approximate a vector shape to match the contour of something as accurately as possible using the least amount of points possible.
-
-function fitCurve(points, tolerance) {
-  const keep = new Uint8Array(points.length);
-  keep[0] = 1;
-  keep[points.length - 1] = 1;
-  const stack = [[0, points.length - 1]];
-  while (stack.length) {
-    const [a, b] = stack.pop();
-    let maxDistance = 0;
-    let maxIndex = -1;
-    for (let i = a + 1; i < b; i++) {
-      const distance = pointToSegmentDistance(points[i], points[a], points[b]);
-      if (distance > maxDistance) { maxDistance = distance; maxIndex = i; }
-    }
-    if (maxDistance > tolerance && maxIndex > 0) {
-      keep[maxIndex] = 1;
-      stack.push([a, maxIndex], [maxIndex, b]);
-    }
-  }
-  return points.filter((_, i) => keep[i]);
-}
-
-// Distance from a point to the closest point on a segment.
-// point/segStart/segEnd: Point -> number
-function pointToSegmentDistance(point, segStart, segEnd) {
-  const dx = segEnd.x - segStart.x;
-  const dy = segEnd.y - segStart.y;
-  const lengthSquared = dx * dx + dy * dy;
-  if (lengthSquared === 0) return Math.hypot(point.x - segStart.x, point.y - segStart.y);
-  let t = ((point.x - segStart.x) * dx + (point.y - segStart.y) * dy) / lengthSquared;
-  t = Math.max(0, Math.min(1, t));
-  return Math.hypot(point.x - (segStart.x + t * dx), point.y - (segStart.y + t * dy));
-}
-
 // Logs a warning the first time each message is seen.
 // message: string -> void
 function warnOnce(message) {
@@ -627,8 +367,13 @@ function drawDebugOverlay() {
   }
   if (debugGraphics.parent !== canvas.stage) canvas.stage.addChild(debugGraphics);
   debugGraphics.clear();
-  debugGraphics.lineStyle(2, 0xff0000, 1);
-  for (const hole of lastHoles) debugGraphics.drawPolygon(hole);
+  // One colour per hole polygon, so an outline can be matched to
+  // the tile that produced it.
+  const holeColours = [0xff0000, 0x00ffff, 0xff00ff, 0xffff00, 0x00ff00, 0xff8800];
+  lastHoles.forEach((hole, holeIndex) => {
+    debugGraphics.lineStyle(2, holeColours[holeIndex % holeColours.length], 1);
+    debugGraphics.drawPolygon(hole);
+  });
   debugGraphics.lineStyle(0);
   for (const verdict of lastVerdicts) {
     for (const point of verdict.testPoints ?? []) {

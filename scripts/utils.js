@@ -1,5 +1,8 @@
 import {
-  ISOMETRIC_CONST
+  ISOMETRIC_CONST,
+  OUTLINE_TRACE_CONFIG,
+  BOUNDARY_WALK_DIRECTIONS,
+  TEXTURE_ORIENTATION_AXES
 } from "./consts.js";
 
 // Função auxiliar para converter coordenadas isométricas para cartesianas
@@ -778,3 +781,345 @@ export function clearPlaceableGeometry() {
 
 // window.getWallDimensions = getWallDimensions;
 // window.getMeshGeometry = getMeshGeometry;
+// ------------------------------------------------------------------
+// Texture outline tracing.
+//
+// Reads a texture's alpha channel, traces the outline of its solid
+// art, and simplifies that outline into polygons. Used by the fog
+// holes in isometric-vision.js; the same polygons are the basis
+// for polygon-containment depth sorting.
+// ------------------------------------------------------------------
+
+// Traced outlines, cached per texture so each texture traces once.
+const outlineCache = new WeakMap();
+
+// A mesh's art outline as stage-local polygons. Falls back to the
+// mesh bounds rectangle when the texture cannot be traced, with
+// the reason in fallback.
+// mesh: PIXI.Sprite -> { polygons: Point[][], fallback: string|null }
+export function meshOutlineStagePolygons(mesh) {
+  const outline = traceTextureOutline(mesh.texture);
+  if (!outline.loops) return { polygons: [meshBoundsStagePolygon(mesh)], fallback: outline.reason };
+  const anchor = mesh.anchor ?? { x: 0.5, y: 0.5 };
+  const polygons = outline.loops.map((loop) => loop.map((point) => {
+    const localPoint = new PIXI.Point(
+      point.x - anchor.x * outline.width,
+      point.y - anchor.y * outline.height
+    );
+    return canvas.stage.toLocal(mesh.toGlobal(localPoint));
+  }));
+  return { polygons, fallback: null };
+}
+
+// The mesh's world bounds as one stage-local polygon.
+// mesh: PIXI.Sprite -> Point[]
+function meshBoundsStagePolygon(mesh) {
+  const bounds = mesh.getBounds();
+  const corners = [
+    new PIXI.Point(bounds.x, bounds.y),
+    new PIXI.Point(bounds.x + bounds.width, bounds.y),
+    new PIXI.Point(bounds.x + bounds.width, bounds.y + bounds.height),
+    new PIXI.Point(bounds.x, bounds.y + bounds.height),
+  ];
+  return corners.map((corner) => canvas.stage.toLocal(corner));
+}
+
+// Traces a texture's solid outline, in displayed-frame pixels.
+// texture: PIXI.Texture -> { loops: Point[][]|null, width: number, height: number, reason: string|null }
+export function traceTextureOutline(texture) {
+  const fail = (reason) => ({ loops: null, width: 0, height: 0, reason });
+  if (!texture?.baseTexture) return fail("no baseTexture");
+  if (texture.trim) return fail("trimmed texture");
+  const baseTexture = texture.baseTexture;
+  const cachedOutline = outlineCache.get(texture);
+  if (cachedOutline
+    && cachedOutline.baseWidth === baseTexture.width
+    && cachedOutline.baseHeight === baseTexture.height) {
+    return { loops: cachedOutline.loops, width: cachedOutline.width, height: cachedOutline.height, reason: null };
+  }
+  const alphaGrid = readTextureAlpha(texture);
+  if (!alphaGrid.alpha) return fail(alphaGrid.reason);
+  const orientedGrid = orientAlphaGrid(alphaGrid, texture.rotate);
+  if (!orientedGrid) return fail("unsupported texture rotation " + texture.rotate);
+  const tracedLoops = traceAlphaOutline(orientedGrid);
+  if (tracedLoops.length === 0) return fail("no opaque pixels");
+  const swapsAxes = texture.rotate
+    ? TEXTURE_ORIENTATION_AXES[texture.rotate].horizontalAxis.x === 0
+    : false;
+  const frameSize = {
+    width: swapsAxes ? texture.frame.height : texture.frame.width,
+    height: swapsAxes ? texture.frame.width : texture.frame.height,
+  };
+  const pointScale = {
+    x: frameSize.width / orientedGrid.width,
+    y: frameSize.height / orientedGrid.height,
+  };
+  const loops = tracedLoops.map((loop) => simplifyOutlineLoop(loop)
+    .map((point) => new PIXI.Point(point.x * pointScale.x, point.y * pointScale.y)));
+  outlineCache.set(texture, {
+    loops,
+    width: frameSize.width,
+    height: frameSize.height,
+    baseWidth: baseTexture.width,
+    baseHeight: baseTexture.height,
+  });
+  return { loops, width: frameSize.width, height: frameSize.height, reason: null };
+}
+
+// Reads a texture's alpha channel into a sampled grid.
+// texture: PIXI.Texture -> { alpha: Uint8Array|null, width: number, height: number, reason: string|null }
+function readTextureAlpha(texture) {
+  const fail = (reason) => ({ alpha: null, width: 0, height: 0, reason });
+  try {
+    const source = texture.baseTexture.resource?.source;
+    if (!source || source.complete === false) return fail("image not loaded");
+    const frame = texture.frame;
+    const sampleScale = Math.min(1, OUTLINE_TRACE_CONFIG.sampleCap / Math.max(frame.width, frame.height));
+    const gridSize = {
+      width: Math.max(1, Math.round(frame.width * sampleScale)),
+      height: Math.max(1, Math.round(frame.height * sampleScale)),
+    };
+    const sampleCanvas = document.createElement("canvas");
+    sampleCanvas.width = gridSize.width;
+    sampleCanvas.height = gridSize.height;
+    const context = sampleCanvas.getContext("2d");
+    if (!context) return fail("no 2d canvas");
+    context.drawImage(source, frame.x, frame.y, frame.width, frame.height, 0, 0, gridSize.width, gridSize.height);
+    const pixels = context.getImageData(0, 0, gridSize.width, gridSize.height).data;
+    const alpha = new Uint8Array(gridSize.width * gridSize.height);
+    for (let index = 0; index < alpha.length; index++) alpha[index] = pixels[index * 4 + 3];
+    return { alpha, width: gridSize.width, height: gridSize.height, reason: null };
+  } catch (error) {
+    return fail("pixel read failed");
+  }
+}
+
+// Re-orients a sampled alpha grid into displayed orientation.
+// alphaGrid: { alpha: Uint8Array, width: number, height: number },
+// rotate: number -> { alpha: Uint8Array, width: number, height: number }|null
+export function orientAlphaGrid(alphaGrid, rotate) {
+  if (!rotate) return alphaGrid;
+  if (!Number.isInteger(rotate) || rotate < 0 || rotate > 15 || rotate % 2 !== 0) return null;
+  const orientationAxes = TEXTURE_ORIENTATION_AXES[rotate];
+  const swapsAxes = orientationAxes.horizontalAxis.x === 0;
+  const orientedGrid = {
+    width: swapsAxes ? alphaGrid.height : alphaGrid.width,
+    height: swapsAxes ? alphaGrid.width : alphaGrid.height,
+    alpha: null,
+  };
+  orientedGrid.alpha = new Uint8Array(orientedGrid.width * orientedGrid.height);
+  const sourceOffset = {
+    x: (orientationAxes.horizontalAxis.x < 0 ? orientedGrid.width - 1 : 0)
+      + (orientationAxes.verticalAxis.x < 0 ? orientedGrid.height - 1 : 0),
+    y: (orientationAxes.horizontalAxis.y < 0 ? orientedGrid.width - 1 : 0)
+      + (orientationAxes.verticalAxis.y < 0 ? orientedGrid.height - 1 : 0),
+  };
+  for (let displayedY = 0; displayedY < orientedGrid.height; displayedY++) {
+    for (let displayedX = 0; displayedX < orientedGrid.width; displayedX++) {
+      const sourcePoint = {
+        x: displayedX * orientationAxes.horizontalAxis.x
+          + displayedY * orientationAxes.verticalAxis.x
+          + sourceOffset.x,
+        y: displayedX * orientationAxes.horizontalAxis.y
+          + displayedY * orientationAxes.verticalAxis.y
+          + sourceOffset.y,
+      };
+      orientedGrid.alpha[displayedY * orientedGrid.width + displayedX] =
+        alphaGrid.alpha[sourcePoint.y * alphaGrid.width + sourcePoint.x];
+    }
+  }
+  return orientedGrid;
+}
+
+// Traces the outer outline of each solid region in an alpha grid.
+// alphaGrid: { alpha: Uint8Array, width: number, height: number } -> Point[][]
+export function traceAlphaOutline(alphaGrid) {
+  const solidGrid = new Uint8Array(alphaGrid.width * alphaGrid.height);
+  for (let index = 0; index < alphaGrid.alpha.length; index++) {
+    solidGrid[index] = alphaGrid.alpha[index] > OUTLINE_TRACE_CONFIG.alphaThreshold ? 1 : 0;
+  }
+  const doneGrid = new Uint8Array(alphaGrid.width * alphaGrid.height);
+  const loops = [];
+  for (let y = 0; y < alphaGrid.height; y++) {
+    for (let x = 0; x < alphaGrid.width; x++) {
+      if (!solidGrid[y * alphaGrid.width + x] || doneGrid[y * alphaGrid.width + x]) continue;
+      if (!isBoundaryPixel(solidGrid, alphaGrid, x, y)) continue;
+      const loop = traceOneBoundaryLoop(solidGrid, alphaGrid, x, y);
+      markComponentDone(solidGrid, alphaGrid, x, y, doneGrid);
+      if (loop.length >= 3) loops.push(loop);
+      if (loops.length >= OUTLINE_TRACE_CONFIG.maxOutlineLoops) return loops;
+    }
+  }
+  return loops;
+}
+
+// True when a solid pixel touches background or the image edge.
+// solidGrid: Uint8Array, gridSize: { width, height }, x/y: number -> boolean
+function isBoundaryPixel(solidGrid, gridSize, x, y) {
+  for (const direction of BOUNDARY_WALK_DIRECTIONS) {
+    const neighbourPoint = { x: x + direction.x, y: y + direction.y };
+    if (neighbourPoint.x < 0 || neighbourPoint.y < 0
+      || neighbourPoint.x >= gridSize.width || neighbourPoint.y >= gridSize.height
+      || !solidGrid[neighbourPoint.y * gridSize.width + neighbourPoint.x]) return true;
+  }
+  return false;
+}
+
+// Walks one solid region's boundary, clockwise (Moore neighbours).
+// solidGrid: Uint8Array, gridSize: { width, height },
+// startX/startY: number -> Point[]
+function traceOneBoundaryLoop(solidGrid, gridSize, startX, startY) {
+  const loop = [{ x: startX, y: startY }];
+  const currentPoint = { x: startX, y: startY };
+  let backDirection = 4; // entered the start pixel from the west
+  let firstNextPoint = null;
+  const maxSteps = gridSize.width * gridSize.height * 4 + 100; // safety cap
+  for (let step = 0; step < maxSteps; step++) {
+    const nextPoint = nextBoundaryPixel(solidGrid, gridSize, currentPoint, backDirection);
+    if (!nextPoint) break;
+    const backAtStart = currentPoint.x === startX && currentPoint.y === startY;
+    if (backAtStart && firstNextPoint
+      && nextPoint.x === firstNextPoint.x && nextPoint.y === firstNextPoint.y) break;
+    if (backAtStart && !firstNextPoint) firstNextPoint = nextPoint;
+    loop.push(nextPoint);
+    backDirection = (nextPoint.direction + 4) % 8;
+    currentPoint.x = nextPoint.x;
+    currentPoint.y = nextPoint.y;
+  }
+  const lastPoint = loop[loop.length - 1];
+  if (loop.length > 1 && lastPoint.x === startX && lastPoint.y === startY) loop.pop();
+  return loop;
+}
+
+// The next solid neighbour, scanning clockwise from the backtrack.
+// solidGrid: Uint8Array, gridSize: { width, height },
+// currentPoint: Point, backDirection: number -> { x, y, direction }|null
+function nextBoundaryPixel(solidGrid, gridSize, currentPoint, backDirection) {
+  for (let step = 1; step <= 8; step++) {
+    const direction = (backDirection + step) % 8;
+    const neighbourPoint = {
+      x: currentPoint.x + BOUNDARY_WALK_DIRECTIONS[direction].x,
+      y: currentPoint.y + BOUNDARY_WALK_DIRECTIONS[direction].y,
+    };
+    if (neighbourPoint.x < 0 || neighbourPoint.y < 0
+      || neighbourPoint.x >= gridSize.width || neighbourPoint.y >= gridSize.height) continue;
+    if (!solidGrid[neighbourPoint.y * gridSize.width + neighbourPoint.x]) continue;
+    return { x: neighbourPoint.x, y: neighbourPoint.y, direction };
+  }
+  return null;
+}
+
+// Marks a whole solid region as done (flood fill), so it traces once.
+// solidGrid/doneGrid: Uint8Array, gridSize: { width, height },
+// startX/startY: number -> void
+function markComponentDone(solidGrid, gridSize, startX, startY, doneGrid) {
+  const stack = [{ x: startX, y: startY }];
+  doneGrid[startY * gridSize.width + startX] = 1;
+  while (stack.length) {
+    const currentPoint = stack.pop();
+    for (const direction of BOUNDARY_WALK_DIRECTIONS) {
+      const neighbourPoint = {
+        x: currentPoint.x + direction.x,
+        y: currentPoint.y + direction.y,
+      };
+      if (neighbourPoint.x < 0 || neighbourPoint.y < 0
+        || neighbourPoint.x >= gridSize.width || neighbourPoint.y >= gridSize.height) continue;
+      const neighbourIndex = neighbourPoint.y * gridSize.width + neighbourPoint.x;
+      if (!solidGrid[neighbourIndex] || doneGrid[neighbourIndex]) continue;
+      doneGrid[neighbourIndex] = 1;
+      stack.push(neighbourPoint);
+    }
+  }
+}
+
+// Simplifies a closed outline loop, capping its point count.
+// loop: Point[] -> Point[]
+export function simplifyOutlineLoop(loop) {
+  if (loop.length <= 2) return loop.slice();
+  const closedLoop = loop.concat([loop[0]]);
+  let tolerance = OUTLINE_TRACE_CONFIG.simplifyTolerance;
+  let simplifiedLoop = fitCurve(closedLoop, tolerance);
+  while (simplifiedLoop.length > OUTLINE_TRACE_CONFIG.maxOutlinePoints
+    && tolerance < OUTLINE_TRACE_CONFIG.maxSimplifyTolerance) {
+    tolerance *= 2;
+    simplifiedLoop = fitCurve(closedLoop, tolerance);
+  }
+  simplifiedLoop.pop();
+  return simplifiedLoop;
+}
+
+// Fits a simpler curve to a point list: keeps the points that
+// hold the line's shape, drops points within tolerance of a
+// straight line. (The Ramer-Douglas-Peucker algorithm.)
+// points: Point[], tolerance: number -> Point[]
+function fitCurve(points, tolerance) {
+  const keepPoint = new Uint8Array(points.length);
+  keepPoint[0] = 1;
+  keepPoint[points.length - 1] = 1;
+  const segmentStack = [{ startIndex: 0, endIndex: points.length - 1 }];
+  while (segmentStack.length) {
+    const segment = segmentStack.pop();
+    let maxDistance = 0;
+    let maxDistanceIndex = -1;
+    for (let index = segment.startIndex + 1; index < segment.endIndex; index++) {
+      const distance = pointToSegmentDistance(
+        points[index], points[segment.startIndex], points[segment.endIndex]
+      );
+      if (distance > maxDistance) {
+        maxDistance = distance;
+        maxDistanceIndex = index;
+      }
+    }
+    if (maxDistance > tolerance && maxDistanceIndex > 0) {
+      keepPoint[maxDistanceIndex] = 1;
+      segmentStack.push(
+        { startIndex: segment.startIndex, endIndex: maxDistanceIndex },
+        { startIndex: maxDistanceIndex, endIndex: segment.endIndex }
+      );
+    }
+  }
+  return points.filter((point, index) => keepPoint[index]);
+}
+
+// Distance from a point to the closest point on a segment.
+// point/segmentStart/segmentEnd: Point -> number
+function pointToSegmentDistance(point, segmentStart, segmentEnd) {
+  const segmentVector = {
+    x: segmentEnd.x - segmentStart.x,
+    y: segmentEnd.y - segmentStart.y,
+  };
+  const lengthSquared = segmentVector.x * segmentVector.x
+    + segmentVector.y * segmentVector.y;
+  if (lengthSquared === 0) {
+    return Math.hypot(point.x - segmentStart.x, point.y - segmentStart.y);
+  }
+  let segmentFraction = ((point.x - segmentStart.x) * segmentVector.x
+    + (point.y - segmentStart.y) * segmentVector.y) / lengthSquared;
+  segmentFraction = Math.max(0, Math.min(1, segmentFraction));
+  const closestPoint = {
+    x: segmentStart.x + segmentFraction * segmentVector.x,
+    y: segmentStart.y + segmentFraction * segmentVector.y,
+  };
+  return Math.hypot(point.x - closestPoint.x, point.y - closestPoint.y);
+}
+
+// True when a point lies inside a polygon (ray casting: count how
+// many polygon edges a ray from the point crosses; odd is inside).
+// point: Point, polygon: Point[] -> boolean
+export function pointInPolygon(point, polygon) {
+  let inside = false;
+  for (let index = 0, previousIndex = polygon.length - 1;
+    index < polygon.length;
+    previousIndex = index++) {
+    const currentPoint = polygon[index];
+    const previousPoint = polygon[previousIndex];
+    const crossesRayHeight = (currentPoint.y > point.y) !== (previousPoint.y > point.y);
+    if (!crossesRayHeight) continue;
+    const crossingX = previousPoint.x
+      + (point.y - previousPoint.y)
+      * (currentPoint.x - previousPoint.x)
+      / (currentPoint.y - previousPoint.y);
+    if (point.x < crossingX) inside = !inside;
+  }
+  return inside;
+}
