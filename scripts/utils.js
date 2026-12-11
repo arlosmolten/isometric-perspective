@@ -252,65 +252,88 @@ export function createAdjustableButton(options) {
 }
 
 export function toggleAnchorAxis(object, toggle) {
-  cleanupNamedLines("anchorLine");
-  if (toggle) {
-    drawTileAnchorLines(object);
-  }
+  clearDebugShapes("anchorLine");
+  if (toggle) drawTileAnchorLines(object);
 }
 
-// dont know yet if should be moved in SortableSprite , keeping it external for now
-// used to debug visually a point on the tile selection box's footprint but its bugged, should fix later
-// IMPROVEMENT: draw the gizmo in a way to indicate which axis a tile is facing
-// other improvement : instead of a drop down, two floating arrow buttons setting the facing that appear when the tile is controlled
+// Draws the three axis lines through a tile anchor point.
+// Used by the offset gizmo in the tile config.
+// objectAnchor: { x, y } -> void
 function drawTileAnchorLines(objectAnchor) {
-  // Removes existing lines
-  cleanupNamedLines("anchorLine");
-
-  // Create container for the lines
-  const xAxisLine = new PIXI.Graphics();
-  xAxisLine.name = "anchorLine";
-  xAxisLine.lineStyle(2, 0x0000ff, 0.75); // line width, color, opacity
-
-  const yAxisLine = new PIXI.Graphics();
-  yAxisLine.name = "anchorLine";
-  yAxisLine.lineStyle(2, 0xff0000, 0.75); // line width, color, opacity
-
-  const zAxisLine = new PIXI.Graphics();
-  zAxisLine.name = "anchorLine";
-  zAxisLine.lineStyle(2, 0x00ff00, 0.75); // line width, color, opacity
-
-  // Calculate diagonal length
-  const canvasWidth = canvas.dimensions.width;
-  const canvasHeight = canvas.dimensions.height;
-  const diagonalLength = Math.sqrt(
-    Math.pow(canvasWidth, 2) + Math.pow(canvasHeight, 2),
+  const diagonalLength = Math.hypot(
+    canvas.dimensions.width,
+    canvas.dimensions.height
   );
-
-  //horizontal lines
-  xAxisLine.moveTo(objectAnchor.x, objectAnchor.y - diagonalLength / 2);
-  xAxisLine.lineTo(objectAnchor.x, objectAnchor.y + diagonalLength / 2);
-  yAxisLine.moveTo(objectAnchor.x - diagonalLength / 2, objectAnchor.y);
-  yAxisLine.lineTo(objectAnchor.x + diagonalLength / 2, objectAnchor.y);
-
-  // vertical line
-  zAxisLine.moveTo(objectAnchor.x, objectAnchor.y);
-  zAxisLine.lineTo(
-    objectAnchor.x + diagonalLength / 2,
-    objectAnchor.y - diagonalLength / 2,
-  );
-
-  // Add on canvas
-  canvas.stage.addChild(xAxisLine);
-  canvas.stage.addChild(yAxisLine);
-  canvas.stage.addChild(zAxisLine);
+  const halfDiagonal = diagonalLength / 2;
+  drawDebugShapes([
+    {
+      points: [
+        { x: objectAnchor.x, y: objectAnchor.y - halfDiagonal },
+        { x: objectAnchor.x, y: objectAnchor.y + halfDiagonal },
+      ],
+      color: 0x0000ff,
+      alpha: 0.75,
+    },
+    {
+      points: [
+        { x: objectAnchor.x - halfDiagonal, y: objectAnchor.y },
+        { x: objectAnchor.x + halfDiagonal, y: objectAnchor.y },
+      ],
+      color: 0xff0000,
+      alpha: 0.75,
+    },
+    {
+      points: [
+        { x: objectAnchor.x, y: objectAnchor.y },
+        {
+          x: objectAnchor.x + halfDiagonal,
+          y: objectAnchor.y - halfDiagonal,
+        },
+      ],
+      color: 0x00ff00,
+      alpha: 0.75,
+    },
+  ], "anchorLine");
 }
 
-// remove pixi.drawings lines by name
-function cleanupNamedLines(name) {
-  const existingLines = canvas.stage.children.filter(
-    (child) => child.name === name,
-  );
-  existingLines.forEach((line) => line.destroy());
+// Draws debug shapes on the stage under one name, so they can
+// be removed together with clearDebugShapes.
+// shapes: { points, color, alpha, fillAlpha?, closed? }[]
+//       | { circle, radius, color, alpha? }[]
+// name: string -> PIXI.Graphics
+function drawDebugShapes(shapes, name) {
+  const drawing = new PIXI.Graphics();
+  drawing.name = name;
+  for (const shape of shapes) {
+    drawing.lineStyle(2, shape.color, shape.alpha ?? 1);
+    if (shape.circle) {
+      drawing.beginFill(shape.color, shape.alpha ?? 1);
+      drawing.drawCircle(shape.circle.x, shape.circle.y, shape.radius);
+      drawing.endFill();
+      continue;
+    }
+    if (shape.fillAlpha !== undefined) {
+      drawing.beginFill(shape.color, shape.fillAlpha);
+    }
+    drawing.moveTo(shape.points[0].x, shape.points[0].y);
+    for (const point of shape.points.slice(1)) {
+      drawing.lineTo(point.x, point.y);
+    }
+    if (shape.closed) drawing.closePath();
+    if (shape.fillAlpha !== undefined) drawing.endFill();
+  }
+  canvas.stage.addChild(drawing);
+  return drawing;
+}
+
+// Removes every debug drawing with this name from the stage.
+// name: string -> void
+function clearDebugShapes(name) {
+  for (const child of canvas.stage.children.filter(
+    (child) => child.name === name
+  )) {
+    child.destroy();
+  }
 }
 
 export function getTileGeometry(tileDocument) {
@@ -584,181 +607,121 @@ function getMeshRiseVector(mesh) {
   return meshMatrix.apply({ x: 0, y: -mesh.texture.height });
 }
 
-//draw a box containing a sprite mesh with variable height ( tokens or block shaped tiles )
+// Draws a box around a sprite mesh: footprint, risen copy,
+// vertical edges, anchor dot. For tokens and block tiles.
+// object: { mesh } -> void
 export function drawBlockBoundaries(object) {
-  cleanupNamedLines("blockBoundaryLine");
-  cleanupNamedLines("boundaryLine");
+  clearDebugShapes("blockBoundaryLine");
   if (!object?.mesh?.texture) return;
-  const rhombus = getMeshGeometry(object.mesh);
-  const riseVector = getMeshRiseVector(object.mesh);
+  drawDebugShapes(
+    boxShapes(object.mesh, { footprint: 0xff0000, risen: 0x0000ff }),
+    "blockBoundaryLine"
+  );
+}
 
-  const boundaries = new PIXI.Graphics();
-  boundaries.name = "blockBoundaryLine";
-
-  drawRhombusEdges(boundaries, rhombus, { x: 0, y: 0 }, 0.9);
-
-  boundaries.lineStyle(2, 0x00ff00, 0.9);
-  for (const point of [rhombus.topPoint, rhombus.rightPoint, rhombus.bottomPoint, rhombus.leftPoint]) {
-    boundaries.moveTo(point.x, point.y);
-    boundaries.lineTo(point.x + riseVector.x, point.y + riseVector.y);
+// The shapes of a box around a mesh, in two colours.
+// mesh: PIXI.Sprite, colours: { footprint, risen } -> shape[]
+function boxShapes(mesh, colours) {
+  const footprint = getMeshGeometry(mesh);
+  const riseVector = getMeshRiseVector(mesh);
+  const risenPoints = footprint.points.map((point) => ({
+    x: point.x + riseVector.x,
+    y: point.y + riseVector.y,
+  }));
+  const shapes = [
+    {
+      points: footprint.points,
+      color: colours.footprint,
+      alpha: 0.9,
+      closed: true,
+    },
+    {
+      points: risenPoints,
+      color: colours.risen,
+      alpha: 0.45,
+      closed: true,
+    },
+  ];
+  for (let index = 0; index < footprint.points.length; index++) {
+    shapes.push({
+      points: [footprint.points[index], risenPoints[index]],
+      color: 0x00ff00,
+      alpha: 0.9,
+    });
   }
-
-  drawRhombusEdges(boundaries, rhombus, riseVector, 0.45);
-  drawAnchorPoint(boundaries, rhombus.bottomPoint);
-
-  canvas.stage.addChild(boundaries);
+  shapes.push({
+    circle: footprint.bottomPoint,
+    radius: 7,
+    color: 0xff69b4,
+  });
+  return shapes;
 }
 
-// draw an iso box footprint 
-function drawRhombusEdges(boundaries, rhombus, riseVector, alpha) {
-  const topPoint = { x: rhombus.topPoint.x + riseVector.x, y: rhombus.topPoint.y + riseVector.y };
-  const rightPoint = { x: rhombus.rightPoint.x + riseVector.x, y: rhombus.rightPoint.y + riseVector.y };
-  const bottomPoint = { x: rhombus.bottomPoint.x + riseVector.x, y: rhombus.bottomPoint.y + riseVector.y };
-  const leftPoint = { x: rhombus.leftPoint.x + riseVector.x, y: rhombus.leftPoint.y + riseVector.y };
-  boundaries.lineStyle(2, 0xff0000, alpha);
-  boundaries.moveTo(rightPoint.x, rightPoint.y);
-  boundaries.lineTo(bottomPoint.x, bottomPoint.y);
-  boundaries.moveTo(topPoint.x, topPoint.y);
-  boundaries.lineTo(leftPoint.x, leftPoint.y);
-  boundaries.lineStyle(2, 0x0000ff, alpha);
-  boundaries.moveTo(topPoint.x, topPoint.y);
-  boundaries.lineTo(rightPoint.x, rightPoint.y);
-  boundaries.moveTo(leftPoint.x, leftPoint.y);
-  boundaries.lineTo(bottomPoint.x, bottomPoint.y);
-}
-
-// draw anchor dot
-function drawAnchorPoint(boundaries, anchorPoint) {
-  boundaries.lineStyle(2, 0xff69b4, 1);
-  boundaries.beginFill(0xff69b4);
-  boundaries.drawCircle(anchorPoint.x, anchorPoint.y, 7);
-  boundaries.endFill();
-}
-
-// return an array of objects containing instructions that can be iterated over for drawPlaceableGeometry() , used together to draw 
-// debug boxes around placeables , or visual UI elements to help users configure depth sortable placeables on the canvas.
+// The shapes drawn for one placeable: detection area and
+// facing line for a wall, box for everything else. Used for
+// debug boxes and configuration UI on the canvas.
+// mesh: PIXI.Sprite, shape: "wall"|"box",
+// facing: "south west"|"south east" -> shape[]
 export function getPlaceableGeometry(mesh, shape, facing) {
   const GREEN = 0x00ff00;
-
-  // action models: each returns one drawing step for drawPlaceableGeometry()
-  const lineStyle = (width, alpha) => ({ action: "lineStyle", width, color: GREEN, alpha });
-  const beginFill = (alpha) => ({ action: "beginFill", color: GREEN, alpha });
-  const endFill = () => ({ action: "endFill" });
-  const moveTo = (point) => ({ action: "moveTo", point });
-  const lineTo = (point) => ({ action: "lineTo", point });
-  const closePath = () => ({ action: "closePath" });
-  const drawCircle = (point, radius) => ({ action: "drawCircle", point, radius });
-
-  // small composers built from the action models
-  const tracePath = (points, width, alpha) => {
-    const steps = [lineStyle(width, alpha), moveTo(points[0])];
-    for (const point of points.slice(1)) steps.push(lineTo(point));
-    steps.push(closePath());
-    return steps;
-  };
-  const drawLine = (fromPoint, toPoint, width, alpha) => [
-    lineStyle(width, alpha),
-    moveTo(fromPoint),
-    lineTo(toPoint),
-  ];
-  const drawAnchorDot = (point) => [
-    lineStyle(2, 1),
-    beginFill(1),
-    drawCircle(point, 7),
-    endFill(),
-  ];
-
-  const parallelogram = getMeshGeometry(mesh);
-  const parallelogramPoints = parallelogram.points;
-
-  // for placables with a facing value , a tile that represent a wall in game
   if (shape === "wall") {
     const dimensions = getWallDimensions(mesh, facing);
     if (dimensions) {
       return [
-        lineStyle(2, 0.9),
-        beginFill(0.08),
-        moveTo(dimensions.detectionArea[0]), // top right corner
-        lineTo(dimensions.detectionArea[1]), // top left corner
-        lineTo(dimensions.detectionArea[2]), // bottom left corner
-        lineTo(dimensions.detectionArea[3]), // bottom right corner
-        closePath(),
-        endFill(),
-        ...drawLine(dimensions.detectionMidlineStartPoint, dimensions.detectionMidlineEndPoint, 2, 0.4),
-        ...drawLine(dimensions.anchorPoint, dimensions.facingIndicator, 2, 0.4),
-        ...drawAnchorDot(dimensions.anchorPoint),
+        {
+          points: dimensions.detectionArea,
+          color: GREEN,
+          alpha: 0.9,
+          fillAlpha: 0.08,
+          closed: true,
+        },
+        {
+          points: [
+            dimensions.detectionMidlineStartPoint,
+            dimensions.detectionMidlineEndPoint,
+          ],
+          color: GREEN,
+          alpha: 0.4,
+        },
+        {
+          points: [dimensions.anchorPoint, dimensions.facingIndicator],
+          color: GREEN,
+          alpha: 0.4,
+        },
+        { circle: dimensions.anchorPoint, radius: 7, color: GREEN },
       ];
     }
   }
-
-  // for for everything else, its simply a box 
-  const riseVector = getMeshRiseVector(mesh);
-  const risenPoints = parallelogramPoints.map((point) => ({
-    x: point.x + riseVector.x,
-    y: point.y + riseVector.y,
-  }));
-
-  const steps = [...tracePath(parallelogramPoints, 2, 0.9)];
-  for (let i = 0; i < parallelogramPoints.length; i++) {
-    steps.push(...drawLine(parallelogramPoints[i], risenPoints[i], 2, 0.9));
-  }
-  steps.push(...tracePath(risenPoints, 2, 0.45));
-  steps.push(...drawAnchorDot(parallelogram.bottomPoint));
-  return steps;
-}
-
-// iterate over the an array of istructuctions provided by getPlaceableGeometry() , create a shape and return it to be used by renderPlaceableGeometry()
-export function drawPlaceableGeometry(steps) {
-  const shape = new PIXI.Graphics();
-  for (const step of steps) {
-    switch (step.action) {
-      case "lineStyle":
-        shape.lineStyle(step.width, step.color, step.alpha);
-        break;
-      case "beginFill":
-        shape.beginFill(step.color, step.alpha);
-        break;
-      case "endFill":
-        shape.endFill();
-        break;
-      case "moveTo":
-        shape.moveTo(step.point.x, step.point.y);
-        break;
-      case "lineTo":
-        shape.lineTo(step.point.x, step.point.y);
-        break;
-      case "closePath":
-        shape.closePath();
-        break;
-      case "drawCircle":
-        shape.drawCircle(step.point.x, step.point.y, step.radius);
-        break;
-      default:
-        console.warn(`drawPlaceableGeometry: unknown action "${step.action}"`);
-    }
-  }
-  return shape;
+  return boxShapes(mesh, { footprint: GREEN, risen: GREEN });
 }
 
 let placeableShapeList = [];
 
-// take an array of sortableSprites, and render boxes or walls footprints if the sortableSprites have a facing value , otherwise draw a box around them
+// Draws a debug box or wall footprint around each sprite.
+// Wall shape and facing come from the art: long outline means
+// wall, flipped texture means south east.
+// sortableSprites: sprite[] -> void
 export function renderPlaceableGeometry(sortableSprites) {
   clearPlaceableGeometry();
   for (const sprite of sortableSprites) {
     if (!sprite?.mesh?.texture) continue;
-    const facing = sprite.isFacing();
-    const shape =
-      facing === "south west" || facing === "south east" ? "wall" : "box";
-    const steps = getPlaceableGeometry(sprite.mesh, shape, facing);
-    const drawnShape = drawPlaceableGeometry(steps);
-    drawnShape.name = sprite.id;
-    canvas.stage.addChild(drawnShape);
-    placeableShapeList.push(drawnShape);
+    const { polygons } = meshOutlineStagePolygons(sprite.mesh);
+    const bounds = polygonBounds(polygons.flat());
+    const isWall = Math.max(bounds.width, bounds.height)
+      >= 2 * Math.min(bounds.width, bounds.height);
+    const isFlipped = (sprite.mesh.scale.x < 0)
+      !== ((sprite.mesh.texture?.rotate ?? 0) >= 8);
+    const shapes = getPlaceableGeometry(
+      sprite.mesh,
+      isWall ? "wall" : "box",
+      isFlipped ? "south east" : "south west"
+    );
+    placeableShapeList.push(drawDebugShapes(shapes, sprite.id));
   }
 }
 
-// clear all the pixi drawings in placeableShapeList
+// Removes every drawing made by renderPlaceableGeometry.
+// () -> void
 export function clearPlaceableGeometry() {
   for (const shape of placeableShapeList) {
     if (!shape.destroyed) shape.destroy();
@@ -1112,7 +1075,6 @@ export function pointInPolygon(point, polygon) {
   }
   return inside;
 }
-
 
 // Axis-aligned bounds of a point list.
 // points: Point[] -> { minX, maxX, minY, maxY }
