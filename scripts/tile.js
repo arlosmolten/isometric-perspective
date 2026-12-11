@@ -38,18 +38,7 @@ export async function createTileIsometricTab(app, html, data) {
       ? DefaultTileConfig
       : FoundryTileConfig;
 
-  // const tileFacings = TILE_FACINGS.map((obj) => obj.facing);
-  // const currentTileFacing =
-  //   TileConfig.object?.getFlag(isometricModuleConfig.MODULE_ID, "tileFacing") ??
-  //   DEFAULT_TILE_FACING;
-
-  // const wallFacingConfig = {
-  //   tileFacing: tileFacings,
-  //   document: currentTileFacing,
-  // };
-
   patchConfig(TileConfig, tileTabConfig);
-  // patchConfig(TileConfig, tileTabConfig, wallFacingConfig);
 
   // set the depht sort settings to false by default on game ready ( prevent the toggled state to remain active on reload )
   game.settings.set(isometricModuleConfig.MODULE_ID,"depthSortActiveFlag",false);
@@ -454,23 +443,6 @@ export function createTileIsometricPaletteConfig(app, html, data){
     value:doc.getFlag(scope, "offsetX") ?? 0 
   });
 
-  // // tileFacing input config
-  // const tileFacings = TILE_FACINGS.map((obj) => obj.facing);
-  // const tileFacingsOptions = [];
-  // tileFacings.map( facing => {
-  //   tileFacingsOptions.push({
-  //     label: facing,
-  //     value: facing
-  //   })
-  // })
-  
-  // const tileFacinginput = foundry.applications.fields.createSelectInput({
-  //   name: `flags.${scope}.tileFacing`,
-  //   value: doc.getFlag(scope, "tileFacing" ?? DEFAULT_TILE_FACING),
-  //   options: tileFacingsOptions,
-  //   blank: ""
-  // });
-
   const enableDepthSortCheckbox = foundry.applications.fields.createCheckboxInput({
     name: `flags.${scope}.isoTileAutoSortingEnabled`,
     value: doc.getFlag(scope, "isoTileAutoSortingEnabled" ?? false),
@@ -488,12 +460,6 @@ export function createTileIsometricPaletteConfig(app, html, data){
     label: "isometric-perspective.tile_enableIsometric_sorting_name", 
     localize: true
   });
-
-  // const facingGroup = foundry.applications.fields.createFormGroup({ 
-  //   input:[tileFacinginput], 
-  //   label: "isometric-perspective.tile_set_tile_facing", 
-  //   localize: true
-  // });
 
   // videoSection.insertAdjacentElement("afterend", facingGroup);
   videoSection.insertAdjacentElement("afterend", offsetGroup);

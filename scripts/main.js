@@ -135,7 +135,7 @@ Hooks.once("init", function () {
         "isometric-perspective.settings_dynamic_tile_hint",
       ), //hint: '(BETA FEATURE. USE WITH CAUTION) Adjusts the visibility of tiles dynamically with the positioning of tokens. See how this feature works here.',
       scope: "world",
-      config: true,
+      config: false,
       default: false,
       type: Boolean,
       requiresReload: true,
@@ -146,11 +146,68 @@ Hooks.once("init", function () {
     name: game.i18n.localize("isometric-perspective.settings_token_sort_name"), //name: 'Enable Automatic Token Sorting',
     hint: game.i18n.localize("isometric-perspective.settings_token_sort_hint"), //hint: '(BETA FEATURE. USE WITH CAUTION) Automatically adjusts the token\'s sort property value when moving it around the canvas.',
     scope: "world",
-    config: true,
+    config: false,
     default: false,
     type: Boolean,
     requiresReload: true,
   });
+
+  // Dynamic tiles and depth sort simulate 3D space two ways:
+  // dynamic tiles is simpler and lighter on low-end machines,
+  // depth sort is automated and needs better hardware. They
+  // compete, so one select picks the method instead of two
+  // checkboxes that could both be on. The old checkbox
+  // settings stay registered, hidden, so existing worlds
+  // migrate and dynamic tiles keeps reading its own setting.
+  const migratedMethod = game.settings.get(
+    isometricModuleConfig.MODULE_ID, "enableAutoSorting"
+  )
+    ? "depthSort"
+    : game.settings.get(
+      isometricModuleConfig.MODULE_ID, "enableOcclusionDynamicTile"
+    )
+      ? "dynamicTiles"
+      : "off";
+  game.settings.register(
+    isometricModuleConfig.MODULE_ID,
+    "spaceSimulationMethod",
+    {
+      name: game.i18n.localize(
+        "isometric-perspective.settings_space_simulation_name"
+      ),
+      hint: game.i18n.localize(
+        "isometric-perspective.settings_space_simulation_hint"
+      ),
+      scope: "world",
+      config: true,
+      default: migratedMethod,
+      type: String,
+      choices: {
+        off: game.i18n.localize(
+          "isometric-perspective.settings_space_simulation_off"
+        ),
+        dynamicTiles: game.i18n.localize(
+          "isometric-perspective.settings_space_simulation_dynamic_tiles"
+        ),
+        depthSort: game.i18n.localize(
+          "isometric-perspective.settings_space_simulation_depth_sort"
+        ),
+      },
+      requiresReload: true,
+      onChange: async (method) => {
+        await game.settings.set(
+          isometricModuleConfig.MODULE_ID,
+          "enableOcclusionDynamicTile",
+          method === "dynamicTiles"
+        );
+        await game.settings.set(
+          isometricModuleConfig.MODULE_ID,
+          "enableAutoSorting",
+          method === "depthSort"
+        );
+      },
+    }
+  );
 
   game.settings.register(
     isometricModuleConfig.MODULE_ID,
@@ -273,8 +330,15 @@ Hooks.once("init", function () {
   );
 
   // ------------- Executa os hooks de funcionalidades adicionais do módulo -------------
-  registerDynamicTileConfig();
-  registerIsometricVision();
+  const spaceSimulationMethod = game.settings.get(
+    isometricModuleConfig.MODULE_ID, "spaceSimulationMethod"
+  );
+  if (spaceSimulationMethod === "dynamicTiles") {
+    registerDynamicTileConfig();
+  }
+  if (spaceSimulationMethod === "depthSort") {
+    registerIsometricVision();
+  }
   registerOcclusionConfig();
 
   // Define global debug print variable
@@ -339,7 +403,9 @@ Hooks.on("getSceneControlButtons", (controls) => {
 
 //autosorting
 Hooks.on("init", () => {
-// Hooks.on("canvasReady", () => {
+  if (game.settings.get(
+    isometricModuleConfig.MODULE_ID, "spaceSimulationMethod"
+  ) !== "depthSort") return;
   CONFIG.Token.objectClass = isoDepthSortTokenMixin(CONFIG.Token.objectClass);
   CONFIG.Tile.objectClass = isoDepthSortTileMixin(CONFIG.Tile.objectClass);
   sortTestOcclusion();
