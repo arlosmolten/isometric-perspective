@@ -13,6 +13,7 @@ import {
   createTileIsometricTab,
   initTileForm,
   handleCreateTile,
+  handleDeleteTile,
   addDepthSortControls,
   closeConfig,
   createTileIsometricPaletteConfig,
@@ -327,6 +328,7 @@ Hooks.on("renderDrawingHUD", handleRenderDrawingHUD);
 Hooks.on("ready", createTileIsometricTab);
 Hooks.on("renderTileConfig", initTileForm);
 Hooks.on("createTile", handleCreateTile);
+Hooks.on("deleteTile", handleDeleteTile);
 // Hooks.on("updateTile", handleUpdateTile);
 Hooks.on("closeTileConfig", closeConfig);
 // Hooks.on("refreshTile", handleRefreshTile);
