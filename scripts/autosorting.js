@@ -109,22 +109,28 @@ export function sortPlaceableByPosition() {
   return orderSpritesByRulingWeight(sortableSprites, sortableBySprite);
 }
 
-// Order sprites by weight rules, used for cases that requires more complex tests like multiple nearby placeables sprites that can also visually overlap
-// keep a coherent ordering of sprites
+// Order sprites by weight rules, used for cases that requires
+// more complex tests like multiple nearby placeables sprites
+// that can also visually overlap. Keep a coherent ordering of
+// sprites. Pairs that do not overlap on screen get no penalty:
+// their relative order is invisible, and skipping them is what
+// keeps large scenes fast.
 function orderSpritesByRulingWeight(sprites, sortableBySprite) {
-  const outlineScreenBounds = (bounds) => {
-    if (!bounds) return null;
+  const screenBoundsBySprite = new Map();
+  for (const sprite of sprites) {
+    const bounds = sortableBySprite.get(sprite).outlineBounds;
+    if (!bounds) continue;
     const corners = [
       { x: bounds.minX, y: bounds.minY },
       { x: bounds.maxX, y: bounds.minY },
       { x: bounds.maxX, y: bounds.maxY },
       { x: bounds.minX, y: bounds.maxY },
     ].map((corner) => canvas.stage.toGlobal(new PIXI.Point(corner.x, corner.y)));
-    return polygonBounds(corners);
-  };
+    screenBoundsBySprite.set(sprite, polygonBounds(corners));
+  }
   const overlapArea = (firstSprite, secondSprite) => {
-    const firstBounds = outlineScreenBounds(firstSprite.outlineBounds);
-    const secondBounds = outlineScreenBounds(secondSprite.outlineBounds);
+    const firstBounds = screenBoundsBySprite.get(firstSprite);
+    const secondBounds = screenBoundsBySprite.get(secondSprite);
     if (!firstBounds || !secondBounds) return 0;
     const overlapWidth = Math.min(firstBounds.maxX, secondBounds.maxX)
       - Math.max(firstBounds.minX, secondBounds.minX);
@@ -133,13 +139,11 @@ function orderSpritesByRulingWeight(sprites, sortableBySprite) {
     return Math.max(0, overlapWidth) * Math.max(0, overlapHeight);
   };
 
-  // penalties: Map sprite -> Map sprite -> penalty for putting
-  // the key sprite behind the value sprite in front-to-back order.
-  const penalties = new Map(sprites.map((sprite) => [sprite, new Map()]));
-  const addPenalty = (earlierSprite, laterSprite, weight) => {
-    const earlierPenalties = penalties.get(earlierSprite);
-    earlierPenalties.set(laterSprite, (earlierPenalties.get(laterSprite) ?? 0) + weight);
-  };
+  // penalties[i][j]: penalty for putting sprite i behind
+  // sprite j in front-to-back order. Plain arrays indexed by
+  // position in the sprites list, so scoring a move is array
+  // reads instead of map lookups.
+  const penalties = sprites.map(() => new Float64Array(sprites.length));
   for (let index = 0; index < sprites.length; index++) {
     for (let siblingIndex = index + 1; siblingIndex < sprites.length; siblingIndex++) {
       const sprite = sprites[index];
@@ -148,63 +152,80 @@ function orderSpritesByRulingWeight(sprites, sortableBySprite) {
       const currentSibling = sortableBySprite.get(sibling);
       const tokenRuling = currentSprite.rulingAgainst(currentSibling);
       if (tokenRuling !== 0) {
-        const earlierSprite = tokenRuling < 0 ? sprite : sibling;
-        const laterSprite = tokenRuling < 0 ? sibling : sprite;
-        addPenalty(earlierSprite, laterSprite, 10000);
-      } else {
-        const depthOrder = currentSprite.sortByDepth(currentSibling);
-        if (depthOrder === 0) continue;
-        const earlierSprite = depthOrder < 0 ? sprite : sibling;
-        const laterSprite = depthOrder < 0 ? sibling : sprite;
-        addPenalty(earlierSprite, laterSprite,
-          1 + overlapArea(currentSprite, currentSibling) / 10);
+        if (tokenRuling < 0) penalties[index][siblingIndex] += 10000;
+        else penalties[siblingIndex][index] += 10000;
+        continue;
       }
+      const overlap = overlapArea(sprite, sibling);
+      if (overlap === 0) continue;
+      const depthOrder = currentSprite.sortByDepth(currentSibling);
+      if (depthOrder === 0) continue;
+      const weight = 1 + overlap / 10;
+      if (depthOrder < 0) penalties[index][siblingIndex] += weight;
+      else penalties[siblingIndex][index] += weight;
     }
   }
 
   // Score of an ordering: total penalty of the statements it
   // breaks. Lower is better; zero means every statement holds.
-  const orderingScore = (orderedSprites) => {
-    const position = new Map(
-      orderedSprites.map((sprite, index) => [sprite, index])
-    );
+  // order holds sprite indexes, front to back.
+  const orderingScore = (order) => {
     let total = 0;
-    for (const [earlierSprite, earlierPenalties] of penalties) {
-      for (const [laterSprite, weight] of earlierPenalties) {
-        if (position.get(earlierSprite) > position.get(laterSprite)) {
-          total += weight;
-        }
+    for (let index = 0; index < order.length; index++) {
+      for (let siblingIndex = index + 1; siblingIndex < order.length; siblingIndex++) {
+        total += penalties[order[siblingIndex]][order[index]];
       }
     }
     return total;
   };
 
-// Try moving each sprite to every other position in the list.
-// Keep a move only when it lowers the score, and repeat until
-// no move lowers it. Whole moves are needed because a token
-// may have to pass two tiles to reach its correct position,
-// and passing only the first one raises the score on its own.
-  let orderedSprites = [...sprites];
-  let currentScore = orderingScore(orderedSprites);
+  // How much the score changes when the sprite at index moves
+  // to targetIndex. Only pairs involving the moved sprite and
+  // the sprites it passes change their relative order, so only
+  // those pairs are rescored instead of the whole list.
+  const moveScoreChange = (order, index, targetIndex) => {
+    const movedSprite = order[index];
+    let change = 0;
+    if (targetIndex > index) {
+      for (let passedIndex = index + 1; passedIndex <= targetIndex; passedIndex++) {
+        const passedSprite = order[passedIndex];
+        change += penalties[movedSprite][passedSprite]
+          - penalties[passedSprite][movedSprite];
+      }
+    } else {
+      for (let passedIndex = targetIndex; passedIndex < index; passedIndex++) {
+        const passedSprite = order[passedIndex];
+        change += penalties[passedSprite][movedSprite]
+          - penalties[movedSprite][passedSprite];
+      }
+    }
+    return change;
+  };
+
+  // Try moving each sprite to every other position in the list.
+  // Keep a move only when it lowers the score, and repeat until
+  // no move lowers it. Whole moves are needed because a token
+  // may have to pass two tiles to reach its correct position,
+  // and passing only the first one raises the score on its own.
+  const order = sprites.map((sprite, index) => index);
+  let currentScore = orderingScore(order);
   let improved = true;
   while (improved) {
     improved = false;
-    for (let index = 0; index < orderedSprites.length; index++) {
-      for (let targetIndex = 0; targetIndex < orderedSprites.length; targetIndex++) {
+    for (let index = 0; index < order.length; index++) {
+      for (let targetIndex = 0; targetIndex < order.length; targetIndex++) {
         if (targetIndex === index) continue;
-        const movedSprites = [...orderedSprites];
-        const [movedSprite] = movedSprites.splice(index, 1);
-        movedSprites.splice(targetIndex, 0, movedSprite);
-        const movedScore = orderingScore(movedSprites);
-        if (movedScore < currentScore) {
-          orderedSprites = movedSprites;
-          currentScore = movedScore;
+        const change = moveScoreChange(order, index, targetIndex);
+        if (change < 0) {
+          const [movedSprite] = order.splice(index, 1);
+          order.splice(targetIndex, 0, movedSprite);
+          currentScore += change;
           improved = true;
         }
       }
     }
   }
-  return orderedSprites;
+  return order.map((index) => sprites[index]);
 }
 
 export function sortTestOcclusion() {
