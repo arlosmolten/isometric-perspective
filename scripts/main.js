@@ -28,7 +28,7 @@ import {
   isoDepthSortTileMixin,
   isoDepthSortTokenMixin,
   applyDepthSort,
-  wrapTileTestOcclusion,
+  sortTestOcclusion,
 } from "./autosorting.js";
 
 import {
@@ -273,7 +273,6 @@ Hooks.once("init", function () {
 
   // ------------- Executa os hooks de funcionalidades adicionais do módulo -------------
   registerDynamicTileConfig();
-  // registerFogMaskWrapper();
   registerIsometricVision();
   registerOcclusionConfig();
 
@@ -341,7 +340,7 @@ Hooks.on("init", () => {
 // Hooks.on("canvasReady", () => {
   CONFIG.Token.objectClass = isoDepthSortTokenMixin(CONFIG.Token.objectClass);
   CONFIG.Tile.objectClass = isoDepthSortTileMixin(CONFIG.Tile.objectClass);
-  wrapTileTestOcclusion();
+  sortTestOcclusion();
 });
 
 /**

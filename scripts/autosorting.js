@@ -6,7 +6,9 @@ import {
   toggleAnchorAxis,
   getMeshGeometry,
   meshOutlineStagePolygons,
-  pointInPolygon
+  pointInPolygon,
+  pointToSegmentDistance,
+  polygonBounds
 } from "./utils.js";
 import { applyIsometricTransformation } from "./transform.js";
 
@@ -86,16 +88,7 @@ export function applyDepthSort() {
   canvas.primary.sortDirty = true;
 }
 
-// Sorts the sortable layer back to front. Tile-tile and
-// token-token sort by iso depth of footprint centre. A token
-// near a tile is ruled locally against that tile's art outline:
-// centre inside the outline is behind; centre outside compares
-// depth against the outline point nearest the token, so a long
-// wall's far end cannot rule a token at its near end. Centre
-// depth, not anchor depth: a large tile's footprint bottom
-// point sits far southwest of its art, so anchor depth ruled
-// tokens in front of the rock as behind it.
-// () -> sprite[]
+//sort sprites in a sortlayer by their anchor screen y depth , lower appear behind , higher appear in front.
 export function sortPlaceableByPosition() {
   const placeableMeshLayer =
     foundry.canvas.groups.PrimaryCanvasGroup.SORT_LAYERS.TOKENS;
@@ -113,23 +106,13 @@ export function sortPlaceableByPosition() {
     return currentSprite.sortByDepth(currentSibling);
   });
 
-  return orderByConstraints(sortableSprites, sortableBySprite);
+  return orderSpritesByRulingWeight(sortableSprites, sortableBySprite);
 }
 
-// Orders sprites by minimizing violated pairwise rulings.
-// Hard constraints cannot all hold at an intersection: token
-// behind one wall, in front of the next, walls depth-ordered
-// the other way is a cycle, and any total order breaks one
-// ruling. So rulings are weighted wishes, not constraints:
-// token-against-tile wishes weigh most, tile-tile depth wishes
-// weigh by how much the tiles overlap on screen, and the order
-// starts at depth order and improves by adjacent swaps while
-// any swap reduces the total violated weight. The paradox
-// becomes a choice of which ruling is cheapest to break, and
-// that choice is made by weight, not by graph accident.
-// sprites: sprite[], sortableBySprite: Map -> sprite[]
-function orderByConstraints(sprites, sortableBySprite) {
-  const screenBounds = (bounds) => {
+// Order sprites by weight rules, used for cases that requires more complex tests like multiple nearby placeables sprites that can also visually overlap
+// keep a coherent ordering of sprites
+function orderSpritesByRulingWeight(sprites, sortableBySprite) {
+  const outlineScreenBounds = (bounds) => {
     if (!bounds) return null;
     const corners = [
       { x: bounds.minX, y: bounds.minY },
@@ -140,8 +123,8 @@ function orderByConstraints(sprites, sortableBySprite) {
     return polygonBounds(corners);
   };
   const overlapArea = (firstSprite, secondSprite) => {
-    const firstBounds = screenBounds(firstSprite.outlineBounds);
-    const secondBounds = screenBounds(secondSprite.outlineBounds);
+    const firstBounds = outlineScreenBounds(firstSprite.outlineBounds);
+    const secondBounds = outlineScreenBounds(secondSprite.outlineBounds);
     if (!firstBounds || !secondBounds) return 0;
     const overlapWidth = Math.min(firstBounds.maxX, secondBounds.maxX)
       - Math.max(firstBounds.minX, secondBounds.minX);
@@ -150,12 +133,12 @@ function orderByConstraints(sprites, sortableBySprite) {
     return Math.max(0, overlapWidth) * Math.max(0, overlapHeight);
   };
 
-  // wishes: Map sprite -> Map sprite -> weight for "key sprite
-  // comes before value sprite" in front-to-back order.
-  const wishes = new Map(sprites.map((sprite) => [sprite, new Map()]));
-  const addWish = (earlierSprite, laterSprite, weight) => {
-    const earlierWishes = wishes.get(earlierSprite);
-    earlierWishes.set(laterSprite, (earlierWishes.get(laterSprite) ?? 0) + weight);
+  // penalties: Map sprite -> Map sprite -> penalty for putting
+  // the key sprite behind the value sprite in front-to-back order.
+  const penalties = new Map(sprites.map((sprite) => [sprite, new Map()]));
+  const addPenalty = (earlierSprite, laterSprite, weight) => {
+    const earlierPenalties = penalties.get(earlierSprite);
+    earlierPenalties.set(laterSprite, (earlierPenalties.get(laterSprite) ?? 0) + weight);
   };
   for (let index = 0; index < sprites.length; index++) {
     for (let siblingIndex = index + 1; siblingIndex < sprites.length; siblingIndex++) {
@@ -163,29 +146,31 @@ function orderByConstraints(sprites, sortableBySprite) {
       const sibling = sprites[siblingIndex];
       const currentSprite = sortableBySprite.get(sprite);
       const currentSibling = sortableBySprite.get(sibling);
-      const containmentOrder = currentSprite.sortByOutlineContainment(currentSibling);
-      if (containmentOrder !== 0) {
-        const earlierSprite = containmentOrder < 0 ? sprite : sibling;
-        const laterSprite = containmentOrder < 0 ? sibling : sprite;
-        addWish(earlierSprite, laterSprite, 10000);
+      const tokenRuling = currentSprite.rulingAgainst(currentSibling);
+      if (tokenRuling !== 0) {
+        const earlierSprite = tokenRuling < 0 ? sprite : sibling;
+        const laterSprite = tokenRuling < 0 ? sibling : sprite;
+        addPenalty(earlierSprite, laterSprite, 10000);
       } else {
         const depthOrder = currentSprite.sortByDepth(currentSibling);
         if (depthOrder === 0) continue;
         const earlierSprite = depthOrder < 0 ? sprite : sibling;
         const laterSprite = depthOrder < 0 ? sibling : sprite;
-        addWish(earlierSprite, laterSprite,
+        addPenalty(earlierSprite, laterSprite,
           1 + overlapArea(currentSprite, currentSibling) / 10);
       }
     }
   }
 
-  const violatedWeight = (orderedSprites) => {
+  // Score of an ordering: total penalty of the statements it
+  // breaks. Lower is better; zero means every statement holds.
+  const orderingScore = (orderedSprites) => {
     const position = new Map(
       orderedSprites.map((sprite, index) => [sprite, index])
     );
     let total = 0;
-    for (const [earlierSprite, earlierWishes] of wishes) {
-      for (const [laterSprite, weight] of earlierWishes) {
+    for (const [earlierSprite, earlierPenalties] of penalties) {
+      for (const [laterSprite, weight] of earlierPenalties) {
         if (position.get(earlierSprite) > position.get(laterSprite)) {
           total += weight;
         }
@@ -194,13 +179,13 @@ function orderByConstraints(sprites, sortableBySprite) {
     return total;
   };
 
-  // Improvement by insertion moves, not adjacent swaps: a token
-  // that must cross two tiles to satisfy its ruling cannot get
-  // there by adjacent swaps, because the first swap alone only
-  // breaks a depth wish and scores worse. Moving one sprite to
-  // a new position in one step crosses that valley.
+// Try moving each sprite to every other position in the list.
+// Keep a move only when it lowers the score, and repeat until
+// no move lowers it. Whole moves are needed because a token
+// may have to pass two tiles to reach its correct position,
+// and passing only the first one raises the score on its own.
   let orderedSprites = [...sprites];
-  let currentWeight = violatedWeight(orderedSprites);
+  let currentScore = orderingScore(orderedSprites);
   let improved = true;
   while (improved) {
     improved = false;
@@ -210,10 +195,10 @@ function orderByConstraints(sprites, sortableBySprite) {
         const movedSprites = [...orderedSprites];
         const [movedSprite] = movedSprites.splice(index, 1);
         movedSprites.splice(targetIndex, 0, movedSprite);
-        const movedWeight = violatedWeight(movedSprites);
-        if (movedWeight < currentWeight) {
+        const movedScore = orderingScore(movedSprites);
+        if (movedScore < currentScore) {
           orderedSprites = movedSprites;
-          currentWeight = movedWeight;
+          currentScore = movedScore;
           improved = true;
         }
       }
@@ -222,7 +207,7 @@ function orderByConstraints(sprites, sortableBySprite) {
   return orderedSprites;
 }
 
-export function wrapTileTestOcclusion() {
+export function sortTestOcclusion() {
   const PrimarySpriteMesh = foundry.canvas.primary.PrimarySpriteMesh;
   const originalTestOcclusion = PrimarySpriteMesh.prototype.testOcclusion;
 
@@ -247,8 +232,8 @@ export function wrapTileTestOcclusion() {
   };
 }
 
-// The sorting facts about one placeable, gathered once per sort so
-// comparisons do not repeat document and geometry lookups.
+// utility data class that group sortables properties in one bundle in order to avoid fetching different properties 
+// scattered over document, meshes and flags tied to the same object.
 export class SortableSprite {
   constructor(placeable) {
     if (!placeable) {
@@ -263,7 +248,7 @@ export class SortableSprite {
     this.footprintCentre = getMeshGeometry(this.mesh).centerPoint;
     this.isoDepth = (this.footprintCentre.y - this.footprintCentre.x) * 0.5;
     // Tiles carry their art outline for containment tests; tokens
-    // carry their footprint diamond in stage coordinates, the
+    // carry their footprint base in stage coordinates, the
     // same space the outline polygons are in.
     this.outlinePolygons = this.isTile()
       ? meshOutlineStagePolygons(this.mesh).polygons
@@ -284,13 +269,7 @@ export class SortableSprite {
     return this.type === "Token";
   }
 
-  isNotNull() {
-    return !this.isNull;
-  }
-
-  // The token footprint in stage coordinates: bounds for the
-  // near test, centre for the containment test.
-  // () -> { centre: Point, bounds: object }
+  // The token footprint in stage coordinates.
   footprintToStage() {
     const footprint = getMeshGeometry(this.mesh);
     const toStage = (point) => {
@@ -334,7 +313,7 @@ export class SortableSprite {
   // depth order from the first pass. The list is reversed before
   // sort values are assigned, so behind means earlier here.
   // sibling: SortableSprite -> number
-  sortByOutlineContainment(sibling) {
+  rulingAgainst(sibling) {
     if (this.isTile() && sibling.isToken() && this.isNearToken(sibling)) {
       return this.tokenOrder(sibling);
     }
@@ -393,24 +372,6 @@ export class SortableSprite {
       return false;
     });
   }
-}
-
-// Axis-aligned bounds of a point list.
-// points: Point[] -> { minX, maxX, minY, maxY }
-function polygonBounds(points) {
-  const bounds = {
-    minX: Infinity,
-    maxX: -Infinity,
-    minY: Infinity,
-    maxY: -Infinity,
-  };
-  for (const point of points) {
-    bounds.minX = Math.min(bounds.minX, point.x);
-    bounds.maxX = Math.max(bounds.maxX, point.x);
-    bounds.minY = Math.min(bounds.minY, point.y);
-    bounds.maxY = Math.max(bounds.maxY, point.y);
-  }
-  return bounds;
 }
 
 // The outline base edge nearest a given point, with the nearest
@@ -503,25 +464,6 @@ function nearestBaseSegment(polygons, point) {
     }
   }
   return nearestBase;
-}
-
-// Distance from a point to the nearest point on a segment.
-// point, segmentStart, segmentEnd: Point -> number
-function pointToSegmentDistance(point, segmentStart, segmentEnd) {
-  const segmentVector = {
-    x: segmentEnd.x - segmentStart.x,
-    y: segmentEnd.y - segmentStart.y,
-  };
-  const segmentLengthSquared = segmentVector.x ** 2 + segmentVector.y ** 2;
-  const segmentFraction = segmentLengthSquared === 0 ? 0 : Math.max(0, Math.min(1,
-    ((point.x - segmentStart.x) * segmentVector.x
-      + (point.y - segmentStart.y) * segmentVector.y)
-    / segmentLengthSquared
-  ));
-  return Math.hypot(
-    point.x - (segmentStart.x + segmentFraction * segmentVector.x),
-    point.y - (segmentStart.y + segmentFraction * segmentVector.y)
-  );
 }
 
 // Diagnostic: window.__isometricSortDebug() logs, for the first

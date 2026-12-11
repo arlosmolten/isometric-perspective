@@ -35,17 +35,18 @@ export async function createTileIsometricTab(app, html, data) {
       ? DefaultTileConfig
       : FoundryTileConfig;
 
-  const tileFacings = TILE_FACINGS.map((obj) => obj.facing);
-  const currentTileFacing =
-    TileConfig.object?.getFlag(isometricModuleConfig.MODULE_ID, "tileFacing") ??
-    DEFAULT_TILE_FACING;
+  // const tileFacings = TILE_FACINGS.map((obj) => obj.facing);
+  // const currentTileFacing =
+  //   TileConfig.object?.getFlag(isometricModuleConfig.MODULE_ID, "tileFacing") ??
+  //   DEFAULT_TILE_FACING;
 
-  const wallFacingConfig = {
-    tileFacing: tileFacings,
-    document: currentTileFacing,
-  };
+  // const wallFacingConfig = {
+  //   tileFacing: tileFacings,
+  //   document: currentTileFacing,
+  // };
 
-  patchConfig(TileConfig, tileTabConfig, wallFacingConfig);
+  patchConfig(TileConfig, tileTabConfig);
+  // patchConfig(TileConfig, tileTabConfig, wallFacingConfig);
 
   // set the depht sort settings to false by default on game ready ( prevent the toggled state to remain active on reload )
   game.settings.set(isometricModuleConfig.MODULE_ID,"depthSortActiveFlag",false);
@@ -141,8 +142,6 @@ export function initTileForm(app, html, context, options) {
       : FoundryTileConfig;
 
   function selectWall(event) {
-
-    console.log(event)
 
     Object.values(ui.windows)
       .filter((w) => w instanceof TileConfig)
@@ -283,6 +282,7 @@ export function createTileIsometricPaletteConfig(app, html, data){
   const doc = app.document;
   const scope = isometricModuleConfig.MODULE_ID;
   const videoSection = html.querySelector('details[data-sync="details-video"]');
+  if (!videoSection) return;
   
   // offsetX input config
   const offsetXInputLabel = document.createElement("label");
@@ -302,22 +302,22 @@ export function createTileIsometricPaletteConfig(app, html, data){
     value:doc.getFlag(scope, "offsetX") ?? 0 
   });
 
-  // tileFacing input config
-  const tileFacings = TILE_FACINGS.map((obj) => obj.facing);
-  const tileFacingsOptions = [];
-  tileFacings.map( facing => {
-    tileFacingsOptions.push({
-      label: facing,
-      value: facing
-    })
-  })
+  // // tileFacing input config
+  // const tileFacings = TILE_FACINGS.map((obj) => obj.facing);
+  // const tileFacingsOptions = [];
+  // tileFacings.map( facing => {
+  //   tileFacingsOptions.push({
+  //     label: facing,
+  //     value: facing
+  //   })
+  // })
   
-  const tileFacinginput = foundry.applications.fields.createSelectInput({
-    name: `flags.${scope}.tileFacing`,
-    value: doc.getFlag(scope, "tileFacing" ?? DEFAULT_TILE_FACING),
-    options: tileFacingsOptions,
-    blank: ""
-  });
+  // const tileFacinginput = foundry.applications.fields.createSelectInput({
+  //   name: `flags.${scope}.tileFacing`,
+  //   value: doc.getFlag(scope, "tileFacing" ?? DEFAULT_TILE_FACING),
+  //   options: tileFacingsOptions,
+  //   blank: ""
+  // });
 
   const enableDepthSortCheckbox = foundry.applications.fields.createCheckboxInput({
     name: `flags.${scope}.isoTileAutoSortingEnabled`,
@@ -337,13 +337,13 @@ export function createTileIsometricPaletteConfig(app, html, data){
     localize: true
   });
 
-  const facingGroup = foundry.applications.fields.createFormGroup({ 
-    input:[tileFacinginput], 
-    label: "isometric-perspective.tile_set_tile_facing", 
-    localize: true
-  });
+  // const facingGroup = foundry.applications.fields.createFormGroup({ 
+  //   input:[tileFacinginput], 
+  //   label: "isometric-perspective.tile_set_tile_facing", 
+  //   localize: true
+  // });
 
-  videoSection.insertAdjacentElement("afterend", facingGroup);
+  // videoSection.insertAdjacentElement("afterend", facingGroup);
   videoSection.insertAdjacentElement("afterend", offsetGroup);
   videoSection.insertAdjacentElement("afterend", depthSortGroup);
   

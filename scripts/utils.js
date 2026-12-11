@@ -130,19 +130,6 @@ export function patchConfig(documentSheet, config, args) {
   };
 }
 
-// if needed can be moved in SortableSprite
-function switchPlaceablePositions(filteredLayer, sortScore) {
-  const sprite = filteredLayer[sortScore.spriteIndex];
-  const sibling = filteredLayer[sortScore.siblingIndex];
-  filteredLayer[sortScore.spriteIndex] = sibling;
-  filteredLayer[sortScore.siblingIndex] = sprite;
-}
-
-// could be moved in SortableSprite if needed
-function isDifferentId(spriteA, spriteB) {
-  return !(spriteA.id === spriteB.id);
-}
-
 // Generic function to create adjustable buttons with drag functionality
 export function createAdjustableButton(options) {
   // Destructure configuration options with default values
@@ -1085,7 +1072,7 @@ function fitCurve(points, tolerance) {
 
 // Distance from a point to the closest point on a segment.
 // point/segmentStart/segmentEnd: Point -> number
-function pointToSegmentDistance(point, segmentStart, segmentEnd) {
+export function pointToSegmentDistance(point, segmentStart, segmentEnd) {
   const segmentVector = {
     x: segmentEnd.x - segmentStart.x,
     y: segmentEnd.y - segmentStart.y,
@@ -1126,3 +1113,21 @@ export function pointInPolygon(point, polygon) {
   return inside;
 }
 
+
+// Axis-aligned bounds of a point list.
+// points: Point[] -> { minX, maxX, minY, maxY }
+export function polygonBounds(points) {
+  const bounds = {
+    minX: Infinity,
+    maxX: -Infinity,
+    minY: Infinity,
+    maxY: -Infinity,
+  };
+  for (const point of points) {
+    bounds.minX = Math.min(bounds.minX, point.x);
+    bounds.maxX = Math.max(bounds.maxX, point.x);
+    bounds.minY = Math.min(bounds.minY, point.y);
+    bounds.maxY = Math.max(bounds.maxY, point.y);
+  }
+  return bounds;
+}

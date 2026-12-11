@@ -12,7 +12,6 @@
 
 import {
   isometricModuleConfig,
-  DEFAULT_TILE_FACING,
   ISOMETRIC_VISION_CONFIG
 } from "./consts.js";
 import {
@@ -93,6 +92,7 @@ function collectVisionEntries() {
         id: tile.document.id,
         visible,
         reason,
+        facing: tileFacing(tile),
         ...(testPoints.length ? { testPoints } : {}),
         holes: 0,
       },
@@ -247,8 +247,20 @@ function ensureMaskOnStage(layer) {
 export function drawTileMask(layer, polygons, innerOutlinePadding = ISOMETRIC_VISION_CONFIG.innerOutlinePadding) {
   const mask = layer.mask;
   mask.clear();
+  // The outer shape must fully contain every hole. Outline
+  // points are stage-local, and the rotated stage puts parts
+  // of the scene outside the plain scene rectangle, so the
+  // rectangle is grown by the scene size in every direction.
+  // A hole crossing the outer edge triangulates wrong and
+  // only part of the tile is revealed.
+  const margin = Math.max(canvas.dimensions.width, canvas.dimensions.height);
   mask.beginFill(0xffffff);
-  mask.drawRect(0, 0, canvas.dimensions.width, canvas.dimensions.height);
+  mask.drawRect(
+    -margin,
+    -margin,
+    canvas.dimensions.width + margin * 2,
+    canvas.dimensions.height + margin * 2
+  );
   for (const polygon of polygons) {
     mask.beginHole();
     mask.drawPolygon(polygon);
@@ -272,7 +284,7 @@ function findVisionTiles() {
 
 // True when the tile is depth-sorted or has an overlay mode.
 // tile: Tile -> boolean
-export function isVisionTile(tile) {
+function isVisionTile(tile) {
   if (!tile.mesh) return false;
   return isDepthSortedTile(tile) || isOverlayTile(tile);
 }
@@ -357,15 +369,29 @@ function tileTestPoints(tile) {
   return [getSpriteAnchorPoint(tile.mesh)];
 }
 
-// The tile's wall facing, flip applied, or null for blocks.
-// Mirrors SortableSprite.isFacing in autosorting.js.
+// The tile's wall facing. Wall art is drawn facing south west
+// by default, so a flipped texture faces south east. Returns
+// null for blocks, which have no long base edge in their art
+// outline and are tested at their anchor point instead.
 // tile: Tile -> "south west"|"south east"|null
 function tileFacing(tile) {
-  const facingConfig = tile.document.getFlag(isometricModuleConfig.MODULE_ID, "tileFacing")
-    ?? DEFAULT_TILE_FACING;
-  if (facingConfig !== "south west" && facingConfig !== "south east") return null;
-  if (!isTileFlipped(tile)) return facingConfig;
-  return facingConfig === "south west" ? "south east" : "south west";
+  if (!hasLongBaseEdge(tile)) return null;
+  return isTileFlipped(tile) ? "south east" : "south west";
+}
+
+// True when the art outline is much longer than it is thick,
+// which wall art is and block art is not.
+// tile: Tile -> boolean
+function hasLongBaseEdge(tile) {
+  const { polygons } = meshOutlineStagePolygons(tile.mesh);
+  const outlinePoints = polygons.flat();
+  if (!outlinePoints.length) return false;
+  const outlineWidth = Math.max(...outlinePoints.map((point) => point.x))
+    - Math.min(...outlinePoints.map((point) => point.x));
+  const outlineHeight = Math.max(...outlinePoints.map((point) => point.y))
+    - Math.min(...outlinePoints.map((point) => point.y));
+  return Math.max(outlineWidth, outlineHeight)
+    >= 2 * Math.min(outlineWidth, outlineHeight);
 }
 
 // True when the tile art is mirrored, by flip or texture rotation.
