@@ -20,20 +20,26 @@ export function isoDepthSortTileMixin(Base) {
       super.applyRenderFlags(flags);
       if (!this.mesh) return;
       applyIsometricTransformation(this, this.isSceneIsometric);
-      if (this.isTileSortable) applyDepthSort();
+      if (this.isTileSortable && this.isDepthSortMethod) applyDepthSort();
     }
 
     _refreshState() {
       super._refreshState();
       if (!this.mesh) return;
 
-      this.mesh.sortLayer = this.isTileSortable
+      this.mesh.sortLayer = this.isTileSortable && this.isDepthSortMethod
         ? foundry.canvas.groups.PrimaryCanvasGroup.SORT_LAYERS.TOKENS
         : foundry.canvas.groups.PrimaryCanvasGroup.SORT_LAYERS.TILES;
 
       if (this.document.getFlag(isometricModuleConfig.MODULE_ID, "isoOffsetGizmoEnabled") === true) {
         toggleAnchorAxis(this.document, true);
       }
+    }
+
+    get isDepthSortMethod() {
+      return game.settings.get(
+        isometricModuleConfig.MODULE_ID, "spaceSimulationMethod"
+      ) === "depthSort";
     }
 
     get isTileSortable() {
@@ -53,18 +59,58 @@ export function isoDepthSortTokenMixin(Base) {
     applyRenderFlags(flags) {
       super.applyRenderFlags(flags);
       if (!this.mesh) return;
-      applyDepthSort();
+      this.sortTokens();
+    }
+
+    _refreshState() {
+      super._refreshState();
+      if (!this.mesh) return;
+      this.sortTokens();
     }
 
     _onAnimationUpdate(changed, context) {
       super._onAnimationUpdate(changed, context);
       if (!this.mesh) return;
       if (changed.x || changed.y) {
-        applyDepthSort();
+        this.sortTokens();
       }
     }
 
+    // Depth sort mode sorts tokens with tiles. Dynamic tiles
+    // mode sorts tokens only, tiles keep dynamic behaviour.
+    sortTokens() {
+      const method = game.settings.get(
+        isometricModuleConfig.MODULE_ID, "spaceSimulationMethod"
+      );
+      if (method === "depthSort") applyDepthSort();
+      else if (method === "dynamicTiles") tokenSort();
+    }
+
   };
+}
+
+// Sorts tokens only, by footprint centre iso depth: lower on
+// screen in front, higher behind. Used in dynamic tiles
+// mode, where tiles are not depth sorted.
+// () -> void
+export function tokenSort() {
+  const tokens = canvas.tokens.placeables.filter((token) => token.mesh);
+  const sortableByToken = new Map(
+    tokens.map((token) => [token, new SortableSprite(token.mesh)])
+  );
+  tokens.sort((token, sibling) => sortableByToken.get(token)
+    .sortByDepth(sortableByToken.get(sibling)));
+  tokens.reverse();
+  for (let index = 0; index < tokens.length; index++) {
+    tokens[index].mesh.sort = index;
+    tokens[index].mesh.zIndex = index;
+    tokens[index].document.sort = index;
+    // Selecting a token changes its mesh elevation in core
+    // refresh, which outranks sort and shifts its order.
+    // Keep elevation at the document value so sort decides.
+    tokens[index].mesh.elevation = tokens[index].document.elevation;
+  }
+  canvas.primary.sortDirty = true;
 }
 
 export function applyDepthSort() {
@@ -75,6 +121,7 @@ export function applyDepthSort() {
   for (let index = 0; index < sortList.length; index++) {
     const currentSprite = sortList[index].object;
     currentSprite.mesh.sort = index;
+    currentSprite.mesh.zIndex = index;
     currentSprite.document.sort = index;
     if (currentSprite.mesh) {
       // Keeping tile sort order uniform while a token is controlled
@@ -93,7 +140,7 @@ export function sortPlaceableByPosition() {
   const placeableMeshLayer =
     foundry.canvas.groups.PrimaryCanvasGroup.SORT_LAYERS.TOKENS;
   const sortableSprites = canvas.primary.children
-    .filter((sprite) => sprite.object && sprite.sortLayer === placeableMeshLayer)
+    .filter((sprite) => sprite.object?.mesh && sprite.object?.document && sprite.sortLayer === placeableMeshLayer)
     .map((sprite) => Object.assign({}, sprite));
 
   const sortableBySprite = new Map(
@@ -495,7 +542,7 @@ if (typeof window !== "undefined") {
     const placeableMeshLayer =
       foundry.canvas.groups.PrimaryCanvasGroup.SORT_LAYERS.TOKENS;
     const sprites = canvas.primary.children
-      .filter((sprite) => sprite.sortLayer === placeableMeshLayer);
+      .filter((sprite) => sprite.object?.mesh && sprite.object?.document && sprite.sortLayer === placeableMeshLayer);
     const sortableSprites = sprites.map(
       (sprite) => new SortableSprite(Object.assign({}, sprite))
     );
