@@ -137,3 +137,11 @@ textarea#outputValues {
     box-sizing: border-box; /* Inclui o padding no cálculo da largura/altura */
     overflow-y: auto; /* Permite rolagem vertical se necessário */
 }
+
+/* Manual input mode */
+.controls label.manual-hidden, #manualControls[hidden] { display: none; }
+#manualControls { display: flex; flex-direction: column; gap: 8px; }
+#manualControls label > span { width: 106px; flex-shrink: 0; }
+#manualControls input[type="range"] { min-width: 25px; }
+#manualControls input[type="number"] { width: 100px; }
+#manualControls small { font-size: 11px; line-height: 1.4; }

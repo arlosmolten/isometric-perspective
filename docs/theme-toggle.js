@@ -23,4 +23,4 @@ function toggleTheme() {
 }
 
 // Adiciona o evento de clique ao botão
-themeToggle.addEventListener('click', toggleTheme);
+if (themeToggle) themeToggle.addEventListener('click', toggleTheme);

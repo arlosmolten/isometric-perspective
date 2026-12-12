@@ -22,6 +22,7 @@ function updateCanvasElements() {
         imageSprite.position.set(app.screen.width / 2, app.screen.height / 2);
     }
     drawGrid();
+    if (manualMode) drawManualPreview();
 }
 
 // Carregando elementos do DOM
@@ -145,6 +146,7 @@ function updateGraphics() {
     }
 
     drawGrid();
+    if (manualMode) drawManualPreview();
 }
 
 
@@ -284,6 +286,7 @@ clearImage.addEventListener('click', () => {
     rectangle.skew.set(0, 0);
     rectangle.position.set(app.screen.width / 2, app.screen.height / 2);
 
+    if (manualMode) resetManualValues();
     updateGraphics();
     drawGrid();
     updateOutputValues();
@@ -468,6 +471,7 @@ adjustTextareaHeight(outputValues);
 
 // Atualização dos valores exibidos em Actual Values
 function updateOutputValues() {
+    if (typeof manualMode !== "undefined" && manualMode) { updateManualOutput(); return; }
     const diagonals = calculateDiagonalProportion();
     const angleBetweenLines = calculateAngleBetweenLines();
     const rectAngles = calculateRectangleAngles(rectangle);
@@ -850,3 +854,136 @@ toggleLimitsButton.addEventListener('click', () => {
     toggleLimits();
     toggleLimitsButton.classList.toggle('active', usingAlternativeLimits); // Adicionar ou remover a classe 'active'
 });
+// Manual entry: scene transform and independent auxiliary parameters.
+var manualMode = false;
+const manualPanel = document.getElementById('manualControls');
+const manualButton = document.getElementById('toggleManual');
+const originalRows = [...document.querySelectorAll('.sliders > label')].filter(row => row.querySelector('input[type="range"]'));
+const manualSpecs = [
+    ['rotation', -180, 180, 0.01], ['skewX', -180, 180, 0.01],
+    ['skewY', -180, 180, 0.01], ['HudAngle', -180, 180, 0.01],
+    ['reverseRotation', -180, 180, 0.01], ['reverseSkewX', -180, 180, 0.01],
+    ['reverseSkewY', -180, 180, 0.01], ['ratio', 0.0000001, 10, 0.0000001]
+];
+const manualFields = {};
+const manualValues = {};
+const manualGraphics = new PIXI.Graphics();
+app.stage.addChild(manualGraphics);
+manualGraphics.visible = false;
+const manualLegend = document.createElement('small');
+manualLegend.textContent = 'Blue: HUD angle • Orange: scene + reverse transform • Purple: ratio reference (unrotated).';
+for (const [key, min, max, step] of manualSpecs) {
+    const row = document.createElement('label');
+    const name = document.createElement('span'); name.textContent = key;
+    const range = document.createElement('input'); range.type = 'range';
+    Object.assign(range, {min, max, step}); range.setAttribute('aria-label', key + ' slider');
+    const number = document.createElement('input'); number.type = 'number';
+    number.step = 'any'; number.setAttribute('aria-label', key);
+    row.append(name, range, number); manualPanel.append(row);
+    manualFields[key] = {range, number, min, max};
+    const change = source => {
+        const v = source.valueAsNumber;
+        if (!Number.isFinite(v) || (key === 'ratio' && v <= 0)) return;
+        manualValues[key] = v;
+        syncManualField(key, source === number);
+        applyManualValues();
+    };
+    range.addEventListener('input', () => change(range));
+    number.addEventListener('input', () => change(number));
+    number.addEventListener('blur', () => syncManualField(key));
+}
+manualPanel.append(manualLegend);
+function syncManualField(key, keepNumber = false) {
+    const {range, number, min, max} = manualFields[key];
+    const v = manualValues[key];
+    range.min = Math.min(min, v); range.max = Math.max(max, v);
+    range.value = v;
+    if (!keepNumber) number.value = v;
+}
+function resetManualValues() {
+    const angles = calculateRectangleAngles(rectangle);
+    const diagonal = calculateDiagonalProportion().proportion;
+    Object.assign(manualValues, {
+        rotation: rectangle.rotation * 180 / Math.PI,
+        skewX: rectangle.skew.x * 180 / Math.PI,
+        skewY: rectangle.skew.y * 180 / Math.PI,
+        HudAngle: Number((angles[0]/2 - calculateAngleBetweenLines()).toFixed(2)) || 0,
+        reverseRotation: 45, reverseSkewX: 0, reverseSkewY: 0,
+        ratio: Number.isFinite(diagonal) && diagonal > 0 ? diagonal : 1
+    });
+    Object.keys(manualFields).forEach(key => syncManualField(key));
+}
+function applyManualValues() {
+    rectangle.rotation = degreesToRadians(manualValues.rotation);
+    rectangle.skew.set(degreesToRadians(manualValues.skewX), degreesToRadians(manualValues.skewY));
+    updateGraphics();
+    updateManualOutput();
+    drawManualPreview();
+}
+function drawManualPreview() {
+    if (!manualMode) return;
+    const g = manualGraphics; g.clear();
+    const origin = rectangle.toGlobal(rectangle.pivot);
+    const length = 80;
+    const hud = degreesToRadians(manualValues.HudAngle);
+    g.lineStyle(2, 0x2266ff);
+    g.moveTo(origin.x, origin.y); g.lineTo(origin.x + length*Math.cos(hud), origin.y + length*Math.sin(hud));
+    // Apply reverse transform in local space, then the scene transform.
+    const r = degreesToRadians(manualValues.reverseRotation);
+    const x = degreesToRadians(manualValues.reverseSkewX);
+    const y = degreesToRadians(manualValues.reverseSkewY);
+    const a = Math.cos(r+y), b = Math.sin(r+y), c = -Math.sin(r-x), d = Math.cos(r-x);
+    const vertices = [[0,0],[200,0],[200,200],[0,200],[0,0]];
+    g.lineStyle(2, 0xff9900);
+    vertices.forEach(([u,v], i) => {
+        const pt = rectangle.toGlobal(new PIXI.Point(rectangle.pivot.x+a*u+c*v, rectangle.pivot.y+b*u+d*v));
+        if (i === 0) g.moveTo(pt.x,pt.y); else g.lineTo(pt.x,pt.y);
+    });
+    // Independent diagonal-ratio reference; normalize its largest diagonal.
+    const ratio = manualValues.ratio;
+    const w = 65 * Math.min(1, 1/ratio), h = 65 * Math.min(1, ratio);
+    const cx = 85, cy = 85;
+    g.lineStyle(2, 0x9933cc);
+    g.moveTo(cx,cy-h); g.lineTo(cx+w,cy); g.lineTo(cx,cy+h); g.lineTo(cx-w,cy); g.lineTo(cx,cy-h);
+    g.moveTo(cx,cy-h); g.lineTo(cx,cy+h); g.moveTo(cx-w,cy); g.lineTo(cx+w,cy);
+}
+function updateManualOutput() {
+    const diagonals = calculateDiagonalProportion();
+    const angle = calculateAngleBetweenLines();
+    const angles = calculateRectangleAngles(rectangle);
+    const keys = manualSpecs.map(spec => spec[0]);
+    outputValues.value = 'Actual Values\n--- Custom Isometric Values ---\n' + keys.map(key => manualValues[key]).join(', ') +
+        '\n\n--- Scene Info ---\n' + keys.map(key => key + ': ' + manualValues[key]).join('\n') +
+        '\n\n--- Measured Grid Geometry ---\n' +
+        'Diagonals: ' + diagonals.diagonal1.toFixed(2) + ' / ' + diagonals.diagonal2.toFixed(2) +
+        '\nMeasured Ratio: ' + diagonals.proportion.toFixed(9) +
+        '\nApprox. Ratio: about ' + diagonals.readableRatio +
+        '\nBlue-Red Lines Angle: ' + angle.toFixed(2) +
+        '\nAdjusted Angle: ' + (45-angle).toFixed(2) +
+        '\nDiamond Angles: ' + (angles[0]/2-angle).toFixed(2) + ' / ' + (angles[1]/2-angle).toFixed(2);
+    adjustTextareaHeight(outputValues);
+}
+manualButton.addEventListener('click', () => {
+    if (!manualMode) resetManualValues();
+    manualMode = !manualMode;
+    manualPanel.hidden = !manualMode;
+    originalRows.forEach(row => row.classList.toggle('manual-hidden', manualMode));
+    toggleLimitsButton.disabled = manualMode;
+    manualButton.classList.toggle('active', manualMode);
+    manualButton.setAttribute('aria-pressed', String(manualMode));
+    manualGraphics.visible = manualMode;
+    if (manualMode) { updateManualOutput(); drawManualPreview(); }
+    else {
+        // Preserve the scene angles exactly, even outside the original slider limits.
+        for (const key of ['rotation','skewX','skewY']) {
+            const v = manualValues[key];
+            sliders[key].min = Math.min(Number(sliders[key].min), v);
+            sliders[key].max = Math.max(Number(sliders[key].max), v);
+            sliders[key].step = 'any'; sliders[key].value = v; values[key].value = v;
+        }
+        updateOutputValues();
+    }
+});
+pivotSelector.addEventListener('change', () => { if (manualMode) { drawManualPreview(); updateManualOutput(); } });
+window.addEventListener('resize', () => { if (manualMode) { drawManualPreview(); updateManualOutput(); } });
+clearImage.addEventListener('click', () => { if (manualMode) drawManualPreview(); });
