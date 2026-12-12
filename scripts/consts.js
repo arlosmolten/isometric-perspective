@@ -183,84 +183,62 @@ export const DEFAULT_TILE_FACING = 'south west'
 
 export const OCCLUSION_ELEVATION_OFFSET = 1;
 
-/*
-// values in degrees
-export let ISOMETRIC_CONST = {
-  rotation: -30 * Math.PI / 180,
-  skewX:     30 * Math.PI / 180,
-  skewY:      0 * Math.PI / 180,
-  reverseRotation: 45 * Math.PI / 180, //rotation + 45
-  reverseSkewX:     0 * Math.PI / 180,
-  reverseSkewY:     0 * Math.PI / 180,
-  ratio:         Math.sqrt(3)
-}
+// How texture outlines are traced from the alpha channel.
+export const OUTLINE_TRACE_CONFIG = {
+  alphaThreshold: 32,       // alpha above this counts as solid art
+  sampleCap: 256,           // longest sampled side, in pixels
+  simplifyTolerance: 1.0,   // curve fitting tolerance, in sample pixels
+  maxSimplifyTolerance: 12, // tolerance cap, so the point cap cannot run away
+  maxOutlinePoints: 96,     // most points kept per traced outline
+  maxOutlineLoops: 4,       // most separate outlines traced per texture
+};
 
-export function updateIsometricConstants(option) {
-  switch (option) {
-    case 'True Isometric':
-      ISOMETRIC_CONST = {
-        rotation: -30.0,
-        skewX:     30.0,
-        skewY:      0.0,
-        reverseRotation: 45,
-        reverseSkewX:     0,
-        reverseSkewY:     0,
-        ratio:       Math.sqrt(3)
-      };
-      break;
-    case 'Diablo 1':
-      ISOMETRIC_CONST = {//                ✓
-        rotation:  -30, // -45  -30  -60  -15  -15
-        skewX:      34, //  19   34    4   49   49
-        skewY:       4, //  19    4   34  -11  -12.13010 (ratio 2.000000102719437 angle 0.57) 
-        reverseRotation: 45, // 2.0503038415792987
-        reverseSkewX:     0,
-        reverseSkewY:     0,
-        ratio:       2.0503038415792987
-      };
-      break;
-    case 'Planescape Torment Style':
-      ISOMETRIC_CONST = {
-        rotation: -35,
-        skewX:     20,
-        skewY:      0,
-        reverseRotation: 45,
-        reverseSkewX:     0,
-        reverseSkewY:     0,
-        ratio:       1.428148006742114
-      };
-      break;
-    case 'Fallout Style':
-      ISOMETRIC_CONST = {
-        rotation:  -15,
-        skewX:      38,
-        skewY:       1,
-        reverseRotation: 45,
-        reverseSkewX:     0,
-        reverseSkewY:     0,
-        ratio:       Math.sqrt(3)
-      };
-      break;
-    case 'Earthbound / Paperboy Style':
-      ISOMETRIC_CONST = {
-        rotation:   0,
-        skewX:    -49,
-        skewY:      0,
-        reverseRotation: 45,
-        reverseSkewX:     0,
-        reverseSkewY:     0,
-        ratio:       0.373884679484805
-      };
-      break;
-  }
+// Neighbour offsets for the outline boundary walk, clockwise from east.
+export const BOUNDARY_WALK_DIRECTIONS = [
+  { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }, { x: -1, y: 1 },
+  { x: -1, y: 0 }, { x: -1, y: -1 }, { x: 0, y: -1 }, { x: 1, y: -1 },
+];
 
-  //convert to rad
-  ISOMETRIC_CONST.rotation *= Math.PI / 180;
-  ISOMETRIC_CONST.skewX *= Math.PI / 180;
-  ISOMETRIC_CONST.skewY *= Math.PI / 180;
-  ISOMETRIC_CONST.reverseRotation *= Math.PI / 180;
-  ISOMETRIC_CONST.reverseSkewX *= Math.PI / 180;
-  ISOMETRIC_CONST.reverseSkewY *= Math.PI / 180;
+// How a rotated texture's pixels map to the orientation the mesh
+// displays, indexed by the PIXI texture rotate value (a flipped
+// wall has rotate 12). horizontalAxis is the step in the source
+// grid for one step right in the displayed grid; verticalAxis is
+// the step for one step down.
+export const TEXTURE_ORIENTATION_AXES = [
+  { horizontalAxis: { x: 1, y: 0 }, verticalAxis: { x: 0, y: 1 } },
+  { horizontalAxis: { x: 1, y: 1 }, verticalAxis: { x: -1, y: 1 } },
+  { horizontalAxis: { x: 0, y: 1 }, verticalAxis: { x: -1, y: 0 } },
+  { horizontalAxis: { x: -1, y: 1 }, verticalAxis: { x: -1, y: -1 } },
+  { horizontalAxis: { x: -1, y: 0 }, verticalAxis: { x: 0, y: -1 } },
+  { horizontalAxis: { x: -1, y: -1 }, verticalAxis: { x: 1, y: -1 } },
+  { horizontalAxis: { x: 0, y: -1 }, verticalAxis: { x: 1, y: 0 } },
+  { horizontalAxis: { x: 1, y: -1 }, verticalAxis: { x: 1, y: 1 } },
+  { horizontalAxis: { x: 1, y: 0 }, verticalAxis: { x: 0, y: -1 } },
+  { horizontalAxis: { x: 1, y: 1 }, verticalAxis: { x: 1, y: -1 } },
+  { horizontalAxis: { x: 0, y: 1 }, verticalAxis: { x: 1, y: 0 } },
+  { horizontalAxis: { x: -1, y: 1 }, verticalAxis: { x: 1, y: 1 } },
+  { horizontalAxis: { x: -1, y: 0 }, verticalAxis: { x: 0, y: 1 } },
+  { horizontalAxis: { x: -1, y: -1 }, verticalAxis: { x: -1, y: 1 } },
+  { horizontalAxis: { x: 0, y: -1 }, verticalAxis: { x: -1, y: 0 } },
+  { horizontalAxis: { x: 1, y: -1 }, verticalAxis: { x: -1, y: -1 } },
+];
 
-}
-*/
+// Isometric vision tuning values.
+export const ISOMETRIC_VISION_CONFIG = {
+  // testVisibility tolerance, same value canTokenSeeWall uses.
+  visibilityTolerance: 2,
+  // Wall test points along the wall, as fractions of its length:
+  // centre, then 15% either side. Wide enough for a wall seen at
+  // a shallow angle down a corridor, narrow enough that a point
+  // does not peek around an intersecting wall at a corner.
+  wallTestFractions: [0.5, 0.35, 0.65],
+  // How far each wall test point sits off the centre line, on both
+  // sides along the facing normal. The wall's own Foundry segment
+  // can sit on the centre line and block points exactly on it;
+  // offset points clear it whichever side the segment falls on.
+  wallTestSideOffset: 10,
+  // Pixels shaved off every fog hole edge, so no thin sliver of
+  // revealed fog shows past the art. Stage units, roughly document
+  // pixels. Zero disables the shrink.
+  innerOutlinePadding: 2,
+};
