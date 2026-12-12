@@ -93,7 +93,7 @@ export function sortPlaceableByPosition() {
   const placeableMeshLayer =
     foundry.canvas.groups.PrimaryCanvasGroup.SORT_LAYERS.TOKENS;
   const sortableSprites = canvas.primary.children
-    .filter((sprite) => sprite.sortLayer === placeableMeshLayer)
+    .filter((sprite) => sprite.object && sprite.sortLayer === placeableMeshLayer)
     .map((sprite) => Object.assign({}, sprite));
 
   const sortableBySprite = new Map(
