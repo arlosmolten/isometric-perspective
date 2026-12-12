@@ -403,12 +403,14 @@ Hooks.on("getSceneControlButtons", (controls) => {
 
 //autosorting
 Hooks.on("init", () => {
-  if (game.settings.get(
+  const spaceSimulationMethod = game.settings.get(
     isometricModuleConfig.MODULE_ID, "spaceSimulationMethod"
-  ) !== "depthSort") return;
+  );
   CONFIG.Token.objectClass = isoDepthSortTokenMixin(CONFIG.Token.objectClass);
   CONFIG.Tile.objectClass = isoDepthSortTileMixin(CONFIG.Tile.objectClass);
-  sortTestOcclusion();
+  if (spaceSimulationMethod === "depthSort") {
+    sortTestOcclusion();
+  }
 });
 
 /**

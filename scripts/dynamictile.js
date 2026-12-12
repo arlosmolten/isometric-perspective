@@ -1,5 +1,5 @@
 import { isometricModuleConfig } from './consts.js';
-import { sortPlaceableByPosition } from './autosorting.js';
+import { tokenSort } from './autosorting.js';
 
 export function registerDynamicTileConfig() {
   const enableOcclusionDynamicTile = game.settings.get(isometricModuleConfig.MODULE_ID, "enableOcclusionDynamicTile");
@@ -366,9 +366,10 @@ function updateAlwaysVisibleElements() {
   
   
   // Always add the controlled token
+  tokenSort();
   const controlledTokenSprite = cloneTokenSprite(controlled.mesh);
   if (controlledTokenSprite) {  // Check if Sprite was created successfully
-    controlledTokenSprite.zIndex = sortPlaceableByPosition(controlled);
+    controlledTokenSprite.zIndex = controlled.mesh.sort;
     tokensLayer.addChild(controlledTokenSprite);
   }
 
@@ -400,12 +401,8 @@ function updateAlwaysVisibleElements() {
       const tokenSprite = cloneTokenSprite(token.mesh);
       if (tokenSprite) {
         // Use isometric sorting for zIndex
-        tokenSprite.zIndex = sortPlaceableByPosition(token);
+        tokenSprite.zIndex = token.mesh.sort;
         
-        if (behindTiles.length > 0) {
-          // If behind a tile, move it to the back layer, but keep isometric relative order
-          tokenSprite.zIndex -= 20000; 
-        }
         tokensLayer.addChild(tokenSprite);
       }
     }
@@ -631,7 +628,7 @@ function canTokenSeeWall(token, wall) {
     const visibilityTest = isometricModuleConfig.FOUNDRY_VERSION === 11 ? canvas.effects.visibility.testVisibility(point, { tolerance: 2 }) : canvas.visibility?.testVisibility(point, { tolerance: 2 });
     // Usa o testVisibility do token para verificar se ele pode ver o ponto
     if (visibilityTest) {
-      const ray = new Ray(tokenPosition, point);
+      const ray = new foundry.canvas.geometry.Ray(tokenPosition, point);
       const collision = CONFIG.Canvas.polygonBackends.sight.testCollision(ray.B, ray.A, { 
         mode: "any", 
         type: "sight" 
