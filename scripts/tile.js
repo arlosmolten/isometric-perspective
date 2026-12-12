@@ -45,6 +45,14 @@ export async function createTileIsometricTab(app, html, data) {
 }
 
 export function initTileForm(app, html, context, options) {
+  if (game.settings.get(
+    isometricModuleConfig.MODULE_ID, "spaceSimulationMethod"
+  ) !== "depthSort") {
+    const sortingCheckbox = html.querySelector(
+      'input[name="flags.isometric-perspective.isoTileAutoSortingEnabled"]'
+    );
+    sortingCheckbox?.closest(".form-group")?.remove();
+  }
   //Tile art offset
   createAdjustableButton({
     buttonElement: html.querySelector(".fine-adjust"),
@@ -407,7 +415,9 @@ export function addDepthSortControls(controls) {
     icon: "fa-solid fa-sort",
     order: Object.keys(controls.tiles.tools).length,
     toggle: true,
-    visible: game.user.isGM,
+    visible: game.user.isGM && game.settings.get(
+      isometricModuleConfig.MODULE_ID, "spaceSimulationMethod"
+    ) === "depthSort",
     onChange: (event, toggled) => {
       game.settings.set(
         isometricModuleConfig.MODULE_ID,
@@ -463,6 +473,10 @@ export function createTileIsometricPaletteConfig(app, html, data){
 
   // videoSection.insertAdjacentElement("afterend", facingGroup);
   videoSection.insertAdjacentElement("afterend", offsetGroup);
-  videoSection.insertAdjacentElement("afterend", depthSortGroup);
+  if (game.settings.get(
+    isometricModuleConfig.MODULE_ID, "spaceSimulationMethod"
+  ) === "depthSort") {
+    videoSection.insertAdjacentElement("afterend", depthSortGroup);
+  }
   
 }
